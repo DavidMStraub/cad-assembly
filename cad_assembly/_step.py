@@ -18,6 +18,7 @@ from ._location import Location
 from ._node import Node
 from ._part21 import (
     arguments,
+    by_kind,
     keyword,
     read_entities,
     real,
@@ -335,7 +336,8 @@ class _Writer:
     def part(self, part: _Part) -> _Defined:
         """Merge a part's file, and name its product."""
         source = read_entities(part.data)
-        definition, representation, formation, product = find_product(source)
+        kinds = by_kind(source)
+        definition, representation, formation, product = find_product(source, kinds)
         data = _data(part)
 
         origin = self.placement(Location())
@@ -353,7 +355,9 @@ class _Writer:
         given = {} if data is None else dict(data.properties)
         values: dict[int, str] = {}
         """New values for the properties that the file has already."""
-        for key, (item, _) in read_properties(source).get(definition, {}).items():
+        for key, (item, _) in (
+            read_properties(source, kinds).get(definition, {}).items()
+        ):
             if key in given:
                 values[item] = _property(key, given.pop(key))
         colored: list[tuple[int, str]] = []

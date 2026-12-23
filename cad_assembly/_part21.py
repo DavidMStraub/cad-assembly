@@ -6,6 +6,7 @@ Entities stay strings. Nothing here knows what they mean.
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Callable, Mapping
 
 # A string, a comment or anything else up to the semicolon. The possessive
@@ -47,6 +48,14 @@ def keyword(entity: str) -> str:
     """The type of a simple entity; ``""`` for a complex one."""
     match = _KEYWORD.match(entity)
     return match[1] if match else ""
+
+
+def by_kind(entities: Mapping[int, str]) -> defaultdict[str, list[int]]:
+    """The numbers of the entities of each type, in the order of the file."""
+    kinds: defaultdict[str, list[int]] = defaultdict(list)
+    for number, entity in entities.items():
+        kinds[keyword(entity)].append(number)
+    return kinds
 
 
 def arguments(entity: str) -> list[str]:

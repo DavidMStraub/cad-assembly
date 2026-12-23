@@ -20,6 +20,7 @@ from ._location import Location
 from ._node import AsRead, Node, node
 from ._part21 import (
     arguments,
+    by_kind,
     keyword,
     mentioned,
     read_entities,
@@ -101,11 +102,12 @@ def from_step(data: bytes) -> Node:
 def _import(data: bytes, what: str) -> Node:
     try:
         entities = read_entities(data)
-        find_product(entities)
+        kinds = by_kind(entities)
+        root = find_product(entities, kinds)[0]
     except ValueError as error:
         raise ValueError(f"can't import {what}: {error}") from error
     try:
-        return _File(data, entities).tree()
+        return _File(data, entities, kinds, root).tree()
     except (ValueError, LookupError) as error:
         warnings.warn(
             f"{what} is imported as one part, because its structure can't be "
@@ -122,16 +124,17 @@ def _shape(data: bytes) -> Shape:
 # ---- shared with the exporter ----
 
 
-def find_product(entities: Mapping[int, str]) -> tuple[int, int, int, int]:
+def find_product(
+    entities: Mapping[int, str], kinds: Mapping[str, list[int]]
+) -> tuple[int, int, int, int]:
     """The definition, representation, formation and product of a part's file.
 
     A file with several products must have one that uses the others.
     """
-    shapes = _shapes(entities)
+    shapes = _shapes(entities, kinds)
     used = {
-        reference(arguments(entity)[4])
-        for entity in entities.values()
-        if keyword(entity) == "NEXT_ASSEMBLY_USAGE_OCCURRENCE"
+        reference(arguments(entities[number])[4])
+        for number in kinds.get("NEXT_ASSEMBLY_USAGE_OCCURRENCE", ())
     }
     top = [definition for definition in shapes if definition not in used]
     if len(top) != 1:
@@ -147,35 +150,33 @@ def find_product(entities: Mapping[int, str]) -> tuple[int, int, int, int]:
     return definition, representation, formation, product
 
 
-def _shapes(entities: Mapping[int, str]) -> dict[int, tuple[int, int]]:
+def _shapes(
+    entities: Mapping[int, str], kinds: Mapping[str, list[int]]
+) -> dict[int, tuple[int, int]]:
     """By product definition: its shape, and the representation of that."""
     shapes: dict[int, tuple[int, int]] = {}
-    for entity in entities.values():
-        if keyword(entity) == "SHAPE_DEFINITION_REPRESENTATION":
-            shape, representation = map(reference, arguments(entity))
-            of = entities.get(shape, "")
-            if keyword(of) == "PRODUCT_DEFINITION_SHAPE":
-                definition = reference(arguments(of)[2])
-                found = keyword(entities.get(definition, ""))
-                if found.startswith("PRODUCT_DEFINITION"):
-                    shapes.setdefault(definition, (shape, representation))
+    for number in kinds.get("SHAPE_DEFINITION_REPRESENTATION", ()):
+        shape, representation = map(reference, arguments(entities[number]))
+        of = entities.get(shape, "")
+        if keyword(of) == "PRODUCT_DEFINITION_SHAPE":
+            definition = reference(arguments(of)[2])
+            found = keyword(entities.get(definition, ""))
+            if found.startswith("PRODUCT_DEFINITION"):
+                shapes.setdefault(definition, (shape, representation))
     return shapes
 
 
 def read_properties(
-    entities: Mapping[int, str],
+    entities: Mapping[int, str], kinds: Mapping[str, list[int]]
 ) -> dict[int, dict[str, tuple[int, Property]]]:
     """By product definition: its properties, with the entity of each value."""
     general = {
-        reference(arguments(entity)[3])
-        for entity in entities.values()
-        if keyword(entity) == "GENERAL_PROPERTY_ASSOCIATION"
+        reference(arguments(entities[number])[3])
+        for number in kinds.get("GENERAL_PROPERTY_ASSOCIATION", ())
     }
     found: defaultdict[int, dict[str, tuple[int, Property]]] = defaultdict(dict)
-    for entity in entities.values():
-        if keyword(entity) != "PROPERTY_DEFINITION_REPRESENTATION":
-            continue
-        attribute, holder = map(reference, arguments(entity))
+    for number in kinds.get("PROPERTY_DEFINITION_REPRESENTATION", ()):
+        attribute, holder = map(reference, arguments(entities[number]))
         if attribute not in general:
             continue
         name, _, definition = arguments(entities[attribute])
@@ -218,15 +219,22 @@ class _Override(NamedTuple):
 class _File:
     """The structure of a file. Anything unexpected raises an error."""
 
-    def __init__(self, data: bytes, entities: dict[int, str]) -> None:
+    def __init__(
+        self,
+        data: bytes,
+        entities: dict[int, str],
+        kinds: defaultdict[str, list[int]],
+        root: int,
+    ) -> None:
         self.data = data
         self.entities = entities
-        self.root = find_product(entities)[0]
-        self.kinds: defaultdict[str, list[int]] = defaultdict(list)
-        for number, entity in entities.items():
-            self.kinds[keyword(entity)].append(number)
-        self.shapes = _shapes(entities)
+        self.kinds = kinds
+        self.root = root
+        self.shapes = _shapes(entities, kinds)
         self.related = self._related()
+        self.links = self._links()
+        """By representation: the entities that connect it to its product, or to
+        another representation of the same shape."""
         self.occurrences: dict[int, _Occurrence] = {}
         self.inside: defaultdict[int, list[int]] = defaultdict(list)
         self.relations: dict[int, int] = {}
@@ -240,7 +248,7 @@ class _File:
         """Entities that colour occurrences, not parts."""
 
     def tree(self) -> Node:
-        properties = read_properties(self.entities)
+        properties = read_properties(self.entities, self.kinds)
         ids = [arguments(self.entities[number])[0] for number in self.kinds["PRODUCT"]]
         order = self._order()
         leaves = [
@@ -315,6 +323,16 @@ class _File:
             related[a].add(b)
             related[b].add(a)
         return related
+
+    def _links(self) -> defaultdict[int, list[int]]:
+        links: defaultdict[int, list[int]] = defaultdict(list)
+        for kind, place in (
+            ("SHAPE_DEFINITION_REPRESENTATION", 1),
+            ("SHAPE_REPRESENTATION_RELATIONSHIP", 2),
+        ):
+            for number in self.kinds[kind]:
+                links[reference(arguments(self.entities[number])[place])].append(number)
+        return links
 
     def _representations(self, definition: int) -> set[int]:
         found: set[int] = set()
@@ -492,12 +510,12 @@ class _File:
         shape = self.shapes.get(definition, (definition, 0))[0]
         representations = self._representations(definition)
         start = {definition, shape, *representations}
-        for number in self.kinds["SHAPE_DEFINITION_REPRESENTATION"]:
-            of, representation = map(reference, arguments(self.entities[number]))
-            if of == shape and representation in representations:
-                start.add(number)
-        for number in self.kinds["SHAPE_REPRESENTATION_RELATIONSHIP"]:
-            if reference(arguments(self.entities[number])[2]) in representations:
+        for representation in representations:
+            for number in self.links[representation]:
+                entity = self.entities[number]
+                if keyword(entity) == "SHAPE_DEFINITION_REPRESENTATION":
+                    if reference(arguments(entity)[0]) != shape:
+                        continue
                 start.add(number)
         return self._closure(start)
 
