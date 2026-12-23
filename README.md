@@ -4,26 +4,24 @@ Build CAD assemblies in Python and export them as
 [STEP](https://en.wikipedia.org/wiki/ISO_10303) files.
 
 STEP (ISO 10303) is the standard file format for exchanging 3D models between
-CAD programs. A STEP file can hold more than shapes: it can say which parts a
-product consists of, where each one goes, and what its part number is.
+CAD programs. Besides shapes, a STEP file can contain the structure of a product:
+its parts, their positions and their part numbers.
 
-The goal of cad-assembly is to write such files from Python code, with the full
-product structure. You make the parts in a CAD library; cad-assembly combines
-them into a tree with names, positions, colours and product data, and writes the
-STEP file.
+cad-assembly writes such files from Python code. You make the parts with a CAD
+library and arrange them in a tree with names, positions, colours and product
+data.
 
-It is developed alongside [solidfunc](https://github.com/DavidMStraub/solidfunc),
-but doesn't depend on it. It is also meant to show that assemblies need not be
-tied to one CAD library or geometry kernel: cad-assembly is pure Python, has no
-dependencies, and takes parts from
-[any library that exports STEP](#which-parts-can-be-used).
+The package is written in pure Python and has no dependencies. It was developed
+together with [solidfunc](https://github.com/DavidMStraub/solidfunc), but works
+with [any library that exports STEP](#which-parts-can-be-used), whatever geometry
+kernel that uses.
 
-**Status:** early development, not on PyPI yet.
+It is in early development and not on PyPI yet.
 
 ## Example
 
-An axle with two wheels, used twice in a car. The parts are made with
-solidfunc:
+This car uses the same axle, with two wheels, at the front and at the rear. The
+parts are made with solidfunc.
 
 ```python
 import solidfunc as sf
@@ -60,21 +58,17 @@ export_step(car, "car.step")
 
 `export_step(tree, path)` writes a file, and `to_step(tree)` returns its bytes.
 Files use AP242, the current version of STEP for mechanical design. Positions
-are in millimetres, and each part keeps the unit of its own data.
+are in millimetres. Each part keeps the unit of its own data.
 
-- **Structure:** subassemblies stay subassemblies. The car above has two
-  occurrences, "front" and "rear", of one product, "axle".
-- **Shared geometry:** the wheel is in the file once, although the car has four.
-- **Colours:** a node without a colour has its parent's. The same part can have
-  different colours in different places, as the wheels do here, but not every
-  program shows them: FreeCAD 1.1 and build123d give all four wheels one colour.
-- **Product data:** part numbers, revisions, descriptions and your own
-  properties, for parts and assemblies.
-- **Geometry:** each part's own STEP data is copied into the file, not
-  converted.
-
-CadQuery 2.8 can't import a file that uses a subassembly more than once, such as
-this one, whichever program wrote it.
+- Subassemblies are kept. In the file above, "front" and "rear" are two
+  occurrences of the product "axle".
+- The geometry of a part that is used several times, such as the wheel, is
+  written once.
+- A node without a colour has the colour of its parent. The same part can have
+  different colours in different places, though not every program shows them.
+- Parts and assemblies can have part numbers, revisions, descriptions and custom
+  properties.
+- The STEP data of each part is copied into the file without conversion.
 
 ## Product data
 
@@ -89,15 +83,16 @@ screw = Product(
 node(part, name="top left", product=screw)
 ```
 
-Product data describes the part, not one place where it is used, so giving it on
-one of the part's nodes is enough. On a node with children, it describes the
-assembly. Two different parts can't have the same number.
+Product data belongs to the part, so it is enough to give it on one of the part's
+nodes. On a node with children, it describes the assembly. Two different parts
+can't have the same number.
 
 ## Building assemblies
 
 - `node(part, name=, location=, color=, children=, product=)` makes a node. The
-  part can be another node, which makes it a subassembly. Nodes are immutable;
-  change them with `dataclasses.replace`. Siblings need different names.
+  part can be another node, which makes it a subassembly. Siblings need different
+  names. Nodes are immutable. To change one, make a copy with
+  `dataclasses.replace`.
 - `Location` is a rotation and a translation. Make one with `translation`,
   `rotation` (in degrees) or `frame`, and combine them with `*`.
 - Colours are `"#rrggbb"`, `"#rrggbbaa"`, basic CSS names, or sRGB floats from
@@ -127,13 +122,15 @@ from ocp_vscode import show
 show(car)
 ```
 
-[examples/car.py](examples/car.py) does both for the car above.
+[examples/car.py](examples/car.py) prints and shows the car above.
 
 ## Which parts can be used
 
-**STEP files,** of single parts or whole assemblies. This is how to use parts from
-CadQuery and build123d, whose files are tested. Files from other programs should
-work too:
+### STEP files
+
+`import_step` reads parts and assemblies from STEP files. This is the way to use
+parts from CadQuery and build123d. Files from both are tested, and files from
+other programs should work too.
 
 ```python
 from cad_assembly import import_step
@@ -146,18 +143,21 @@ node(import_step("bracket.step"), name="bracket")
 
 - The file must have one top-level product.
 - An assembly becomes a tree with the names, positions, colours and product data
-  in the file. `print` shows it, and `/` and `walk` work on it.
-- If the structure can't be read, there is a warning and the whole file becomes
-  one part. Exporting that keeps its structure.
-- Colours in the file win over those of nodes above. To change one, use
-  `dataclasses.replace(part, color=...)`. Colours of single faces always stay.
+  in the file.
+- If the structure of an assembly can't be read, the whole file becomes one part,
+  with a warning. Its structure is still exported.
+- Colours in the file take precedence over the colours of parent nodes. Use
+  `dataclasses.replace(part, color=...)` to change them. Colours of single faces
+  can't be changed.
 - Notes, dimensions and tolerances that belong to several parts of an assembly are
   lost.
 
-**Objects from a library that supports it, directly.** They need to implement
-[`__cad_interface__`](https://github.com/DavidMStraub/cad-interface), a proposed
-protocol for exchanging shapes between Python CAD libraries, and offer the
-`"step"` format. solidfunc does; CadQuery and build123d currently don't.
+### Python objects
+
+`node` also accepts objects that implement
+[`__cad_interface__`](https://github.com/DavidMStraub/cad-interface) and offer the
+`"step"` format, such as parts from solidfunc. This is a proposed protocol for
+exchanging shapes between Python CAD libraries.
 
 Assemblies implement the protocol too, and `from_cad_interface(obj)` reads a
 shape or an assembly from any object that does.
@@ -169,9 +169,9 @@ uv sync
 uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest
 ```
 
-The development environment includes solidfunc, CadQuery, build123d and
-OpenCASCADE, to test with real parts and to read the exported files back, and the
-Python side of the OCP CAD Viewer.
+The development environment includes solidfunc, CadQuery and build123d, which the
+tests use to make parts, nanocct (Python bindings for OpenCASCADE), which reads
+the exported files back, and the Python packages for the OCP CAD Viewer.
 
 ## License
 
