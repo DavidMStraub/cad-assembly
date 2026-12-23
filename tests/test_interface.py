@@ -53,7 +53,7 @@ def test_the_dict_follows_the_spec() -> None:
     assert [c["name"] for c in front["children"]] == ["left", "right"]
     assert [c["shape"] for c in front["children"]] == [1, 1]
     # The protocol has no other place for what "front" is.
-    assert front["product"] == {"name": "axle"}
+    assert front["cad_assembly:product"] == {"name": "axle"}
 
 
 def test_round_trip_keeps_everything() -> None:
@@ -69,7 +69,7 @@ def test_round_trip_keeps_product_data() -> None:
     read = from_cad_interface(tree)
     assert read.product == data
     assert read.children[0].product is None
-    assert "product" not in tree.__cad_interface__()["root"]["children"][0]
+    assert "cad_assembly:product" not in tree.__cad_interface__()["root"]["children"][0]
 
 
 def test_round_trip_through_a_foreign_producer() -> None:

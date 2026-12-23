@@ -23,13 +23,18 @@ class ProductDict(TypedDict, total=False):
     properties: dict[str, str | bool | int | float]
 
 
-class NodeDict(TypedDict):
-    name: str | None
-    location: list[list[float]]
-    color: tuple[float, float, float, float] | None
-    shape: int | None
-    children: list[NodeDict]
-    product: NotRequired[ProductDict]
+NodeDict = TypedDict(
+    "NodeDict",
+    {
+        "name": str | None,
+        "location": list[list[float]],
+        "color": tuple[float, float, float, float] | None,
+        "shape": int | None,
+        "children": list["NodeDict"],
+        # The prefix says that it is ours, not the specification's.
+        "cad_assembly:product": NotRequired[ProductDict],
+    },
+)
 
 
 class AssemblyDict(TypedDict):

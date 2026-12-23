@@ -53,7 +53,7 @@ def to_cad_interface(
     Each part is asked for its shape once, with ``accept`` passed through,
     however many nodes place it. What is inside a part that answers with an
     assembly becomes the node's children. Product data is added as an optional
-    ``"product"`` key, which the protocol doesn't define.
+    ``"cad_assembly:product"`` key, which the protocol doesn't define.
     """
     _check_accept(accept)
     shapes: list[ShapeDict] = []
@@ -89,7 +89,7 @@ def to_cad_interface(
         if n._product_name not in (None, n.name):
             product = dataclasses.replace(product or Product(), name=n._product_name)
         if product is not None:
-            given_node["product"] = _product_dict(product)
+            given_node["cad_assembly:product"] = _product_dict(product)
         return given_node
 
     root = emit(tree)
@@ -142,7 +142,7 @@ def from_cad_interface(obj: Any, *, accept: Sequence[str] | None = None) -> Node
             name=n.get("name"),
             location=Location.from_matrix(n["location"]),
             color=None if raw is None else color(raw),
-            product=_read_product(n.get("product")),
+            product=_read_product(n.get("cad_assembly:product")),
             children=AsRead(children),
         )
 
