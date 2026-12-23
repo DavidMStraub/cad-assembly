@@ -1,15 +1,19 @@
 # cad-assembly
 
-Build CAD assemblies in Python and export them as
+Build and change CAD assemblies in Python, and export them as
 [STEP](https://en.wikipedia.org/wiki/ISO_10303) files.
 
 STEP (ISO 10303) is the standard file format for exchanging 3D models between
 CAD programs. Besides shapes, a STEP file can contain the structure of a product:
 its parts, their positions and their part numbers.
 
-cad-assembly writes such files from Python code. You make the parts with a CAD
+cad-assembly builds such files from Python code. You make the parts with a CAD
 library and arrange them in a tree with names, positions, colours and product
 data.
+
+It can also [read an existing STEP assembly](#changing-assemblies), so that you can
+move, replace or recolour its parts and write it again. The shapes themselves are
+copied unchanged, so no geometry kernel is needed.
 
 The package is written in pure Python and has no dependencies. It was developed
 together with [solidfunc](https://github.com/DavidMStraub/solidfunc), but works
@@ -136,12 +140,20 @@ Nodes are immutable. These methods return a new tree:
 
 ```python
 car = car.with_changes("front/left", color="red")
-car = car.with_added("front", node(brake, name="brake"))
-car = car.without("rear/right")
+car = car.with_changes("rear", location=Location.translation(-90, 0, 0))
+car = car.without("body")
 ```
 
-This also works for an assembly from another CAD program. Its STEP file is read
-without building the shapes, and the geometry is copied as it is:
+A change applies to one place, even if the same axle is also used elsewhere. Moving
+the whole axle or changing colours doesn't need a new part number, but adding a part
+to it does:
+
+```python
+car = car.with_added("front", node(brake, name="brake"))
+car = car.with_changes("front", product=Product(number="A-101"))
+```
+
+An assembly from another CAD program can be changed in the same way:
 
 ```python
 from cad_assembly import import_step
@@ -152,21 +164,16 @@ printer = printer.with_changes("gantry/motor", product=Product(number="M-42"))
 export_step(printer, "printer2.step")
 ```
 
-A change applies to one place. If "front" and "rear" are the same axle, a change
-inside "front" makes it a different one, which then needs its own part number.
-Only positions of the axle itself and colours can differ between places.
-
 ## Which parts can be used
 
 ### STEP files
 
-`import_step` reads parts and assemblies from STEP files. This is the way to use
-parts from CadQuery and build123d. Files from both are tested, and files from
-other programs should work too.
+`import_step(path)` reads a part or an assembly from a STEP file, and
+`from_step(data)` from its bytes. This is the way to use parts from CadQuery and
+build123d. Files from both are tested, and so are large assemblies from Fusion.
+Files from other programs should work too.
 
 ```python
-from cad_assembly import import_step
-
 bd.export_step(bracket, "bracket.step")  # build123d
 cq.exporters.export(plate, "plate.step")  # CadQuery
 
@@ -182,7 +189,6 @@ node(import_step("bracket.step"), name="bracket")
   of single faces can't be changed.
 - An assembly that has bodies of its own beside its parts, as in files from
   Fusion, gets one more child with those bodies.
-- `from_step(data)` reads the bytes of a STEP file.
 - Notes, dimensions and tolerances that belong to several parts of an assembly are
   lost.
 
