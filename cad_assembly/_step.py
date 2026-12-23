@@ -7,13 +7,13 @@ above it is written here: products and their data, places, names and colours.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from os import PathLike
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from ._color import Color
-from ._interface import from_cad_interface
+from ._interface import from_cad_interface, placing
 from ._location import Location
 from ._node import Node
 from ._part21 import (
@@ -56,13 +56,12 @@ def to_step(tree: Node) -> bytes:
     Every part must give ``"step"`` through ``__cad_interface__``. It is asked
     once, and its geometry is in the file once, however many nodes place it.
 
-    A node becomes an occurrence with the node's name. A ``Node`` given as a
-    part becomes a product with its own name, so ``node(axle, name="front")``
-    is the occurrence "front" of the product "axle". A part's product gets the
-    name of the nodes that hold it if they agree, and otherwise keeps the one
-    from its own file.
+    A node becomes an occurrence with the node's name. What it places is a
+    product, so ``node(axle, name="front")`` is the occurrence "front" of the
+    product "axle". A part's product gets the name of the nodes that hold it if
+    they agree, and otherwise keeps the one from its own file.
 
-    A part has the colours :func:`walk` gives. Where they depend on a node three
+    A part has the colours that ``walk`` gives. Where they depend on a node three
     or more levels above it, OpenCASCADE's reader ignores the difference and
     shows the part's most frequent colour.
 
@@ -75,11 +74,11 @@ def to_step(tree: Node) -> bytes:
     if not isinstance(tree, Node):
         raise TypeError(f"expected a Node, not {type(tree).__name__}")
     products = _Products()
-    root = products.root(tree)
+    tree, root = products.root(tree)
     if not products.parts:
         raise ValueError("the assembly has no parts to export")
     writer = _Writer()
-    writer.write(products, root, tree.color)
+    writer.write(products, root, tree)
     header = _HEADER.format(
         practice=string(_PRACTICE if writer.has_properties else ""),
         name=string(tree.name or ""),
@@ -96,7 +95,6 @@ class _Occurrence(NamedTuple):
 
     name: str | None
     location: Location
-    color: Color | None
     product: int
 
 
@@ -109,6 +107,8 @@ class _Part(NamedTuple):
 
 
 class _Assembly(NamedTuple):
+    """Without colours, which belong to a place and not to the product."""
+
     name: str | None
     product: Product | None
     occurrences: tuple[_Occurrence, ...]
@@ -122,57 +122,69 @@ class _Products:
         self.parts: dict[int, int | Node] = {}
         """By ``id`` of the part: its product, or the tree it gave."""
         self._kept: list[Any] = []  # so that no id is reused
-        self._nodes: dict[int, int] = {}
+        self._resolved: dict[int, Node] = {}
+        self._defined: dict[int, int] = {}
         self._equal: dict[tuple[bytes, Product | None, str | None], int] = {}
         self._assemblies: dict[_Assembly, int] = {}
 
-    def root(self, tree: Node) -> int:
-        """The product of the whole tree, which has no occurrence.
+    def root(self, tree: Node) -> tuple[Node, int]:
+        """The tree to write, and its product, which has no occurrence.
 
         Its location goes into those of its components. A single part that is
         moved therefore needs an assembly around it.
         """
-        part = self._read(tree)
-        if isinstance(part, int) and not tree.children:
-            if tree.location == Location():
-                return self._define(tree)
-            self._hold(part, tree)
-            inside = [_Occurrence(tree.name, Location(), None, part)]
-            product = None
-        else:
-            product = tree.product
-            inside = self._components(tree, part)
-        return self._assembly(
-            tree.name,
-            product,
-            [o._replace(location=tree.location * o.location) for o in inside],
-        )
+        tree = self._resolve(tree)
+        if tree.part is not None and tree.location != Location():
+            tree = Node(name=tree.name, children=(tree,))
+        if tree.part is not None:
+            return tree, self._part(tree, tree.name or tree._product_name)
+        inside = [
+            o._replace(location=tree.location * o.location)
+            for o in map(self._occurrence, self.children(tree))
+        ]
+        data = tree.product
+        name = tree.name if data is None or data.name is None else data.name
+        return tree, self._assembly(name or tree._product_name, data, inside)
 
-    def _read(self, n: Node) -> int | Node | None:
+    def children(self, n: Node) -> Iterator[Node]:
+        return map(self._resolve, n.children)
+
+    def _resolve(self, n: Node) -> Node:
+        """The node, with children if its part turns out to be an assembly."""
+        if n.part is None:
+            return n
+        if id(n) not in self._resolved:
+            given = self._read(n)
+            self._kept.append(n)
+            self._resolved[id(n)] = placing(given, n) if isinstance(given, Node) else n
+        return self._resolved[id(n)]
+
+    def _read(self, n: Node) -> int | Node:
         """The product of a node's part, or a tree if it is an assembly."""
         part = n.part
-        if part is None or isinstance(part, Node):
-            return part
         if id(part) not in self.parts:
             self._kept.append(part)
             read = from_cad_interface(part, accept=["step"])
-            if read.part is None or read.children:
+            if read.part is None:
                 self.parts[id(part)] = read
             else:
                 shape = read.part.__cad_interface__(accept=["step"])
                 # Importing a file twice gives equal parts, which are one product.
                 numbered = n.product is not None and n.product.number is not None
-                same = (shape["data"], n.product, None if numbered else n.name)
+                name = None if numbered else n._product_name
+                same = (shape["data"], n.product, name)
                 if same not in self._equal:
                     self.items.append(_Part(shape["data"], set(), set()))
                     self._equal[same] = len(self.items) - 1
                 self.parts[id(part)] = self._equal[same]
         return self.parts[id(part)]
 
-    def _hold(self, product: int, n: Node) -> None:
+    def _part(self, n: Node, name: str | None) -> int:
+        product = self._read(n)
+        assert isinstance(product, int)
         item = self.items[product]
         assert isinstance(item, _Part)
-        item.names.add(n.name)
+        item.names.add(name)
         if n.product is not None:
             item.products.add(n.product)
         if len(item.products) > 1:
@@ -180,41 +192,25 @@ class _Products:
                 f"node {n.name!r} gives a part other product data than another "
                 "node does; a different product needs its own part object"
             )
-
-    def _define(self, n: Node) -> int:
-        """The product a node stands for, whatever its location and colour."""
-        if id(n) not in self._nodes:
-            part = self._read(n)
-            if isinstance(part, int) and not n.children:
-                self._hold(part, n)
-                self._nodes[id(n)] = part
-            else:
-                self._nodes[id(n)] = self._assembly(
-                    n.name, n.product, self._components(n, part)
-                )
-        return self._nodes[id(n)]
-
-    def _components(self, n: Node, part: int | Node | None) -> list[_Occurrence]:
-        inside = [self._occurrence(child) for child in n.children]
-        if isinstance(part, Node):
-            inside.insert(0, self._occurrence(part))
-        elif part is not None:
-            inside.insert(0, _Occurrence(n.name, Location(), None, part))
-        return inside
+        return product
 
     def _occurrence(self, n: Node) -> _Occurrence:
-        inner = self._read(n)
-        if isinstance(inner, Node) and not n.children and n.product is None:
-            return _Occurrence(
-                n.name,
-                n.location * inner.location,
-                n.color if inner.color is None else inner.color,
-                self._define(inner),
+        return _Occurrence(n.name, n.location, self._define(n))
+
+    def _define(self, n: Node) -> int:
+        """The product a node stands for, whatever its place and colour."""
+        if n.part is not None:
+            return self._part(n, n._product_name)
+        definition = n.source or n
+        if id(definition) not in self._defined:
+            self._kept.append(definition)
+            self._defined[id(definition)] = self._assembly(
+                n._product_name, n.product, map(self._occurrence, self.children(n))
             )
-        return _Occurrence(n.name, n.location, n.color, self._define(n))
+        return self._defined[id(definition)]
 
     def _assembly(
-        self, name: str | None, product: Product | None, inside: list[_Occurrence]
+        self, name: str | None, product: Product | None, inside: Iterable[_Occurrence]
     ) -> int:
         """Equal assemblies are one product, also if their nodes are copies."""
         assembly = _Assembly(name, product, tuple(inside))
@@ -292,7 +288,7 @@ class _Writer:
         self.entities.append(entity)
         return len(self.entities)
 
-    def write(self, products: _Products, root: int, color: Color | None) -> None:
+    def write(self, products: _Products, root: int, tree: Node) -> None:
         for item in products.items:
             data = _data(item)
             if data is not None and data.number is not None:
@@ -300,7 +296,8 @@ class _Writer:
                 if number in self._ids:
                     raise ValueError(
                         f"two different products have the number {data.number!r}; "
-                        "if they are the same, use one part object for both"
+                        "give one of them another number, or use the same part or "
+                        "subassembly for both"
                     )
                 self._ids.add(number)
 
@@ -316,15 +313,20 @@ class _Writer:
 
         uses: defaultdict[int, list[_Use]] = defaultdict(list)
 
-        def visit(product: int, path: tuple[int, ...], shown: Color | None) -> None:
+        def visit(
+            n: Node, product: int, path: tuple[int, ...], inherited: Color | None
+        ) -> None:
+            shown = inherited if n.color is None else n.color
             if product not in inside:
                 uses[product].append((path, shown))
                 return
-            for usage, occurrence in inside[product]:
-                own = occurrence.color
-                visit(occurrence.product, (*path, usage), shown if own is None else own)
+            # Equal assemblies have their children in the same order.
+            for child, (usage, occurrence) in zip(
+                products.children(n), inside[product], strict=True
+            ):
+                visit(child, occurrence.product, (*path, usage), shown)
 
-        visit(root, (), color)
+        visit(tree, root, (), None)
         for product, found in uses.items():
             self.colors(written[product], found)
 

@@ -76,9 +76,9 @@ def test_assemblies_become_trees(tmp_path: Path, write: Any) -> None:
     read = import_step(tmp_path / "in.step")
     assert read.name == "both"
     assert [child.name for child in read.children] == ["x", "y"]
-    assert (read / "x").color == pytest.approx((1, 0, 0, 1), abs=1e-6)
-    assert (read / "y").color is None
-    assert (read / "y").location.isclose(move(5, 0, 0))
+    assert read["x"].color == pytest.approx((1, 0, 0, 1), abs=1e-6)
+    assert read["y"].color is None
+    assert read["y"].location.isclose(move(5, 0, 0))
     # A part without a colour gets one from above; the other keeps its own.
     found = solids(place_twice(write, tmp_path, "blue"))
     red = pytest.approx([1, 0, 0, 1], abs=1e-3)

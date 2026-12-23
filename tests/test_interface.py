@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from conftest import ForeignAssembly, Part
 
-from cad_assembly import Location, Node, Product, Shape, from_cad_interface, node, walk
+from cad_assembly import Location, Node, Product, Shape, from_cad_interface, node
 
 
 def car() -> tuple[Node, Part, Part]:
@@ -19,11 +19,11 @@ def car() -> tuple[Node, Part, Part]:
         ],
     )
     tree = node(
-        body,
         name="car",
         color="#336699",
         location=Location.rotation((0, 0, 1), 30),
         children=[
+            node(body, name="body"),
             node(axle, name="front", location=Location.translation(100, 0, 0)),
             node(axle, name="rear", color="black"),
         ],
@@ -46,12 +46,14 @@ def test_the_dict_follows_the_spec() -> None:
     data = tree.__cad_interface__()
     assert (data["version"], data["type"]) == (1, "assembly")
     root = data["root"]
-    assert root["name"] == "car" and root["shape"] == 0
+    assert root["name"] == "car" and root["shape"] is None
     assert root["location"] == Location.rotation((0, 0, 1), 30).matrix()
-    front = root["children"][0]
-    # A subassembly given as a part becomes a child.
-    assert [c["name"] for c in front["children"]] == ["axle"]
-    assert [c["shape"] for c in front["children"][0]["children"]] == [1, 1]
+    body, front, _ = root["children"]
+    assert body["shape"] == 0 and body["children"] == []
+    assert [c["name"] for c in front["children"]] == ["left", "right"]
+    assert [c["shape"] for c in front["children"]] == [1, 1]
+    # The protocol has no other place for what "front" is.
+    assert front["product"] == {"name": "axle"}
 
 
 def test_round_trip_keeps_everything() -> None:
@@ -63,7 +65,7 @@ def test_round_trip_keeps_everything() -> None:
 
 def test_round_trip_keeps_product_data() -> None:
     data = Product(name="Pin", number="7", properties={"mass": 1.5, "buy": True})
-    tree = node(Part("pin"), product=data, children=[node(name="x")])
+    tree = node(product=data, children=[node(Part("pin"), name="x")])
     read = from_cad_interface(tree)
     assert read.product == data
     assert read.children[0].product is None
@@ -89,12 +91,21 @@ def test_nodes_that_were_read_can_be_changed() -> None:
         dataclasses.replace(read, children=(*read.children, node(name="nut")))
 
 
+def test_a_shape_beside_children_becomes_a_child() -> None:
+    data = ForeignAssembly().__cad_interface__()
+    data["root"]["shape"] = 0
+    read = from_cad_interface(data)
+    assert read.part is None
+    assert [child.name for child in read.children] == ["bolts", "bolt", "bolt"]
+    assert len({id(p.part) for p in read.walk()}) == 1
+
+
 def test_foreign_assemblies_become_subtrees() -> None:
     tree = node(name="kit", children=[node(ForeignAssembly(), name="fasteners")])
-    placed = list(walk(from_cad_interface(tree)))
+    placed = list(from_cad_interface(tree).walk())
     assert [p.path for p in placed] == [
-        ("kit", "fasteners", "bolts", "bolt"),
-        ("kit", "fasteners", "bolts", "bolt"),
+        ("fasteners", 0),
+        ("fasteners", 1),
     ]
     assert [p.location.origin for p in placed] == [(0, 0, 0), (5, 0, 0)]
     assert [p.color for p in placed] == [(1, 0, 0, 1), None]

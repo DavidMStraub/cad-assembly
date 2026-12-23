@@ -164,11 +164,10 @@ def test_product_data() -> None:
     assert revisions(kept) == ["'C'"]
 
 
-def test_a_subassembly_in_a_node_with_product_data_keeps_its_own() -> None:
+def test_product_data_given_when_placing_a_node_replaces_its_own() -> None:
     axle = node(StepPart(), name="axle", product=Product(number="A"))
     unit = node(axle, name="unit", product=Product(number="U"))
     assert [i for i, _ in products(node(name="top", children=[unit]))] == [
-        "'A'",
         "'U'",
         "'top'",
     ]

@@ -14,7 +14,7 @@ package never looks inside them::
             node(wheel, name="right", location=Location.translation(0, 50, 0)),
         ],
     )
-    axle / "left"    # the node called "left"
+    axle["left"]    # the node called "left"
     export_step(axle, "axle.step")
 
 The tree is itself a producer: ``axle.__cad_interface__()`` gives the assembly.
@@ -23,9 +23,9 @@ The tree is itself a producer: ``axle.__cad_interface__()`` gives the assembly.
 from ._color import NAMED_COLORS, Color, color
 from ._interface import Shape, from_cad_interface, to_cad_interface
 from ._location import Location
-from ._node import Node, Placed, node, walk
+from ._node import Node, Placed, node
 from ._product import Product
-from ._read import import_step
+from ._read import from_step, import_step
 from ._step import export_step, to_step
 
 __all__ = [
@@ -39,9 +39,9 @@ __all__ = [
     "color",
     "export_step",
     "from_cad_interface",
+    "from_step",
     "import_step",
     "node",
     "to_cad_interface",
     "to_step",
-    "walk",
 ]

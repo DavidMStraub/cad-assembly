@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from conftest import Part
 
-from cad_assembly import Location, Product, color, node, walk
+from cad_assembly import Location, Node, Product, color, node
 
 
 def test_colors() -> None:
@@ -23,30 +23,106 @@ def test_node_reads_colors() -> None:
     assert node(color="blue").color == (0, 0, 1, 1)
 
 
-def test_paths() -> None:
-    wheel = Part("wheel")
-    car = node(
-        name="car",
-        children=[node(name="axle", children=[node(wheel, name="left")])],
+def car() -> Node:
+    axle = node(
+        name="axle",
+        product=Product(number="A-1"),
+        children=[node(Part("wheel"), name="left"), node(Part("wheel"), name="right")],
     )
-    assert (car / "axle" / "left").part is wheel
-    with pytest.raises(KeyError, match="'axle'"):
-        car / "wheel"
+    return node(
+        name="car", children=[node(axle, name="front"), node(axle, name="rear")]
+    )
 
 
-def test_paths_go_into_subassemblies() -> None:
-    left = node(Part("wheel"), name="left")
-    axle = node(name="axle", children=[left])
-    car = node(name="car", children=[node(axle, name="front")])
-    assert car / "front" / "left" is left
-    (placed,) = walk(car)
-    found = car
-    for name in placed.path[1:]:
-        assert name is not None
-        found = found / name
-    assert found is left
-    with pytest.raises(KeyError, match="'axle', 'left'"):
-        car / "front" / "right"
+def test_paths() -> None:
+    tree = car()
+    left = tree["front/left"]
+    assert left is tree["front"]["left"] is tree["front", "left"] is tree["front", 0]
+    assert tree[""] is tree[()] is tree
+    assert "front/left" in tree and "front/middle" not in tree
+    with pytest.raises(KeyError, match="'left', 'right'"):
+        tree["front/middle"]
+    with pytest.raises(KeyError, match="no child 2"):
+        tree["front", 2]
+    with pytest.raises(TypeError, match="path"):
+        tree[0]  # type: ignore[index]
+    with pytest.raises(TypeError):
+        list(tree)  # type: ignore[call-overload]
+    slash = node(children=[node(name="M8/20")])
+    assert slash["M8/20",].name == "M8/20"
+
+
+def test_paths_of_walk_find_the_nodes() -> None:
+    unnamed = node(name="top", children=[node(Part("a")), node(car(), name="b")])
+    placed = list(unnamed.walk())
+    assert [p.path for p in placed][:2] == [(0,), ("b", "front", "left")]
+    assert all(unnamed[p.path] is p.node for p in placed)
+
+
+def test_placing_a_node() -> None:
+    move = Location.translation
+    inner = node(Part("pin"), name="pin", color="red", location=move(1, 0, 0))
+    a = node(inner, name="a", location=move(0, 2, 0))
+    assert a.part is inner.part and a.source is inner
+    assert a.location.origin == (1, 2, 0)
+    assert a.color == (1, 0, 0, 1)
+    assert node(inner, color="blue").color == (0, 0, 1, 1)
+    front = car()["front"]
+    assert [child.name for child in front.children] == ["left", "right"]
+    assert front.source is not None and front.source.name == "axle"
+    assert front.product == Product(number="A-1")
+    with pytest.raises(ValueError, match="children"):
+        node(inner, children=[node()])
+    with pytest.raises(ValueError, match="'x' has a part"):
+        node(Part("pin"), name="x", children=[node()])
+
+
+def test_changes_are_made_in_one_place() -> None:
+    old = car()
+    new = old.with_changes("front/left", color="red", name="l")
+    assert new["front/l"].color == (1, 0, 0, 1)
+    assert "front/left" in old and "front/left" not in new
+    assert new["rear"] is old["rear"]
+    front = new["front"]
+    assert front.source is not None and front.source.name == "axle"
+    assert front.source.children is front.children
+    # Moving it leaves it the same axle.
+    moved = old.with_changes("front", location=Location.translation(1, 0, 0))
+    assert moved["front"].source is old["front"].source
+    assert old.with_changes("", name="van").name == "van"
+    assert old.with_changes("front", product=None)["front"].product is None
+    pin = node(Part("pin"), name="pin", color="blue")
+    swapped = old.with_changes("front/left", part=pin)["front/left"]
+    assert (swapped.name, swapped.color, swapped.part) == (
+        "left",
+        (0, 0, 1, 1),
+        pin.part,
+    )
+    with pytest.raises(ValueError, match="'right'"):
+        old.with_changes("front/left", name="right")
+    with pytest.raises(TypeError, match="colour"):
+        old.with_changes("front", colour="red")  # type: ignore[call-arg]
+    with pytest.raises(KeyError):
+        old.with_changes("back", color="red")
+
+
+def test_adding_and_removing() -> None:
+    old = car()
+    new = old.with_added("front", node(Part("brake"), name="brake")).without("rear")
+    assert [p.path for p in new.walk()] == [
+        ("front", "left"),
+        ("front", "right"),
+        ("front", "brake"),
+    ]
+    assert "roof" in old.with_added("", node(name="roof"))
+    with pytest.raises(ValueError, match="'left'"):
+        old.with_added("front", node(name="left"))
+    with pytest.raises(ValueError, match="has a part"):
+        old.with_added("front/left", node())
+    with pytest.raises(KeyError):
+        old.without("back")
+    with pytest.raises(ValueError, match="top"):
+        old.without("")
 
 
 def test_siblings_need_different_names() -> None:
@@ -92,12 +168,12 @@ def test_walk_places_and_colours_every_part() -> None:
             node(axle, name="rear"),
         ],
     )
-    placed = list(walk(car))
+    placed = list(car.walk())
     assert [p.path for p in placed] == [
-        ("car", "front", "axle", "left"),
-        ("car", "front", "axle", "right"),
-        ("car", "rear", "axle", "left"),
-        ("car", "rear", "axle", "right"),
+        ("front", "left"),
+        ("front", "right"),
+        ("rear", "left"),
+        ("rear", "right"),
     ]
     assert [p.location.origin for p in placed] == [
         (10, -1, 0),

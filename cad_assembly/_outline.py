@@ -87,42 +87,34 @@ def html(tree: Node) -> str:
 
 
 def _row(n: Node, inherited: Color | None, seen: set[int]) -> _Row:
-    # `front → axle`: a node that only places a subassembly shares its line.
-    label = _label(n)
-    location, own = n.location, n.color
-    products = [n.product]
-    while isinstance(n.part, Node) and not n.children:
-        n = n.part
-        label += f" → {_label(n)}"
-        location = location * n.location
-        own = own if n.color is None else n.color
-        products.append(n.product)
-
+    label = _label(n.name)
+    if n._product_name not in (None, n.name):
+        label += f" → {_label(n._product_name)}"
     details = []
-    for product in products:
-        if product is not None:
-            known = [product.number or product.name or ""]
-            known += [f"rev {product.revision}"] if product.revision else []
-            if any(known):
-                details.append(f"[{' '.join(filter(None, known))}]")
-    details += _place(location)
+    if n.product is not None:
+        known = [n.product.number or ""]
+        known += [f"rev {n.product.revision}"] if n.product.revision else []
+        if any(known):
+            details.append(f"[{' '.join(filter(None, known))}]")
+    details += _place(n.location)
+    own = n.color
     shown = inherited if own is None else own
     row = _Row(label, details, own, shown)
 
-    children = ((n.part,) if isinstance(n.part, Node) else ()) + n.children
-    if children and id(n) in seen:
+    # Nodes that place the same assembly share its children.
+    if n.children and id(n.children) in seen:
         row.repeated = True
     else:
-        seen.add(id(n))
-        row.inside = [_row(child, shown, seen) for child in children[:MAX_CHILDREN]]
-        row.more = max(0, len(children) - MAX_CHILDREN)
+        seen.add(id(n.children))
+        row.inside = [_row(child, shown, seen) for child in n.children[:MAX_CHILDREN]]
+        row.more = max(0, len(n.children) - MAX_CHILDREN)
     return row
 
 
-def _label(n: Node) -> str:
-    if n.name is None:
+def _label(name: str | None) -> str:
+    if name is None:
         return "(unnamed)"
-    return n.name if n.name.isprintable() else repr(n.name)
+    return name if name.isprintable() else repr(name)
 
 
 def _place(location: Location) -> list[str]:

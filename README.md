@@ -94,15 +94,17 @@ can't have the same number.
 ## Building assemblies
 
 - `node(part, name=, location=, color=, children=, product=)` makes a node. The
-  part can be another node, which makes it a subassembly. Siblings need different
-  names. Nodes are immutable. To change one, make a copy with
-  `dataclasses.replace`.
+  part can be another node, which is then placed there with everything in it. A
+  node has either a part or children. Siblings need different names.
 - `Location` is a rotation and a translation. Make one with `translation`,
   `rotation` (in degrees) or `frame`, and combine them with `*`.
 - Colours are `"#rrggbb"`, `"#rrggbbaa"`, basic CSS names, or sRGB floats from
   0 to 1.
-- `car / "front" / "left"` is the left wheel of the front axle.
-- `walk(car)` lists every part with its final position and colour.
+- `car["front/left"]` is the left wheel of the front axle. For names that contain
+  a slash, use a tuple: `car["front", "left"]`.
+- `car["front"].children` are the two wheels, and `car["front"].source` is the
+  axle.
+- `car.walk()` goes through all parts, with their final positions and colours.
 
 `print(car)` shows the tree, and so do Jupyter notebooks:
 
@@ -128,6 +130,32 @@ show(car)
 
 [examples/car.py](examples/car.py) prints and shows the car above.
 
+## Changing assemblies
+
+Nodes are immutable. These methods return a new tree:
+
+```python
+car = car.with_changes("front/left", color="red")
+car = car.with_added("front", node(brake, name="brake"))
+car = car.without("rear/right")
+```
+
+This also works for an assembly from another CAD program. Its STEP file is read
+without building the shapes, and the geometry is copied as it is:
+
+```python
+from cad_assembly import import_step
+
+printer = import_step("printer.step")
+print(printer)
+printer = printer.with_changes("gantry/motor", product=Product(number="M-42"))
+export_step(printer, "printer2.step")
+```
+
+A change applies to one place. If "front" and "rear" are the same axle, a change
+inside "front" makes it a different one, which then needs its own part number.
+Only positions of the axle itself and colours can differ between places.
+
 ## Which parts can be used
 
 ### STEP files
@@ -150,9 +178,11 @@ node(import_step("bracket.step"), name="bracket")
   in the file.
 - If the structure of an assembly can't be read, the whole file becomes one part,
   with a warning. Its structure is still exported.
-- Colours in the file take precedence over the colours of parent nodes. Use
-  `dataclasses.replace(part, color=...)` to change them. Colours of single faces
-  can't be changed.
+- Colours in the file take precedence over the colours of parent nodes. Colours
+  of single faces can't be changed.
+- An assembly that has bodies of its own beside its parts, as in files from
+  Fusion, gets one more child with those bodies.
+- `from_step(data)` reads the bytes of a STEP file.
 - Notes, dimensions and tolerances that belong to several parts of an assembly are
   lost.
 

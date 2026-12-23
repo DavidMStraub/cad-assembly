@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import re
 import warnings
 from pathlib import Path
@@ -16,10 +15,10 @@ from cad_assembly import (
     Node,
     Product,
     export_step,
+    from_step,
     import_step,
     node,
     to_step,
-    walk,
 )
 from cad_assembly._part21 import arguments, keyword, read_entities, reference
 
@@ -40,7 +39,7 @@ def again(tree: Node, tmp_path: Path) -> Node:
 
 def same(a: Node, b: Node) -> None:
     """The same parts in the same places and colours."""
-    left, right = list(walk(a)), list(walk(b))
+    left, right = list(a.walk()), list(b.walk())
     assert len(left) == len(right)
     for p, q in zip(left, right, strict=True):
         assert p.location.isclose(q.location, 1e-9)
@@ -86,15 +85,14 @@ def test_shared_parts_stay_shared(tmp_path: Path) -> None:
     read = again(tree, tmp_path)
     same(read, tree)
     # Each axle has a colour, not the wheels that both of them share.
-    assert (read / "front").part is (read / "rear").part
-    assert (read / "rear").color == (1, 0, 0, 1)
-    assert (read / "rear" / "l").color is None
-    assert len({id(p.part) for p in walk(read)}) == 1
+    assert read["front"].source is read["rear"].source
+    assert read["rear"].color == (1, 0, 0, 1)
+    assert read["rear/l"].color is None
+    assert len({id(p.part) for p in read.walk()}) == 1
     assert to_step(read).count(b"=PRODUCT(") == 3
     # So the shared axle can now be given other colours.
-    front = dataclasses.replace(read / "front", color=(0, 1, 0, 1))
-    read = dataclasses.replace(read, children=(front, read / "rear"))
-    assert [p.color for p in walk(read)] == [(0, 1, 0, 1)] * 2 + [(1, 0, 0, 1)] * 2
+    read = read.with_changes("front", color=(0, 1, 0, 1))
+    assert [p.color for p in read.walk()] == [(0, 1, 0, 1)] * 2 + [(1, 0, 0, 1)] * 2
 
 
 def test_colours_from_three_levels_up(tmp_path: Path) -> None:
@@ -123,10 +121,10 @@ def test_product_data(tmp_path: Path) -> None:
     )
     read = again(tree, tmp_path)
     assert read.product == unit
-    a = (read / "a").part
-    assert isinstance(a, Node) and a.name == "pin" and a.product == data
+    a = read["a"]
+    assert a.source is not None and a.source.name == "pin" and a.product == data
     # A number that was only made up to be unique isn't a part number.
-    assert (read / "pin").product is None
+    assert read["pin"].product is None
     # The same file, read twice, has the same products.
     twice = node(name="top", children=[node(read, name="1"), node(read, name="2")])
     other = import_step(tmp_path / "again.step")
@@ -145,7 +143,7 @@ def test_repeated_and_missing_names(tmp_path: Path) -> None:
 def test_an_empty_node_stays_empty(tmp_path: Path) -> None:
     tree = node(name="top", children=[node(name="empty"), node(box(), name="a")])
     read = again(tree, tmp_path)
-    assert (read / "empty").part is None
+    assert read["empty"].part is None
     same(read, tree)
 
 
@@ -154,11 +152,11 @@ def test_part_files_are_small_and_complete(tmp_path: Path) -> None:
     read = again(tree, tmp_path)
     whole = (tmp_path / "again.step").read_bytes()
     for name, volume in (("a", 6), ("b", 54)):
-        data = (read / name).part.__cad_interface__(accept=["step"])["data"]
+        data = read[name].part.__cad_interface__(accept=["step"])["data"]
         assert data.count(b"=PRODUCT(") == 1
         assert b"NEXT_ASSEMBLY" not in data
         assert len(data) < 0.6 * len(whole)
-        assert sf.volume(sf.import_shape(read / name)) == pytest.approx(volume)
+        assert sf.volume(sf.import_shape(read[name])) == pytest.approx(volume)
 
 
 def test_units(tmp_path: Path) -> None:
@@ -174,8 +172,8 @@ def test_units(tmp_path: Path) -> None:
     )
     # Only the assembly's own unit, which comes first in our files.
     (tmp_path / "inch.step").write_bytes(text.replace(millimetre, inch, 1))
-    a = [p.location.origin for p in walk(import_step(tmp_path / "mm.step"))]
-    b = [p.location.origin for p in walk(import_step(tmp_path / "inch.step"))]
+    a = [p.location.origin for p in import_step(tmp_path / "mm.step").walk()]
+    b = [p.location.origin for p in import_step(tmp_path / "inch.step").walk()]
     # Places within the assembly become 25.4 times as far.
     assert b == [pytest.approx([25.4 * x for x in origin]) for origin in a]
 
@@ -240,7 +238,7 @@ def test_colours_of_occurrences_written_by_opencascade(
     tmp_path: Path, levels: int
 ) -> None:
     write_with_opencascade(tmp_path / "occt.step", levels, [[1] * levels])
-    placed = list(walk(import_step(tmp_path / "occt.step")))
+    placed = list(import_step(tmp_path / "occt.step").walk())
     assert len(placed) == 2**levels
     farthest = max(placed, key=lambda p: p.location.origin[0])
     assert farthest.location.origin[0] == sum(10 * 4**i for i in range(levels))
@@ -248,13 +246,16 @@ def test_colours_of_occurrences_written_by_opencascade(
     assert [p.color for p in placed].count((0, 0, 1, 1)) == 2**levels - 1
 
 
-def test_colours_that_the_tree_cannot_hold(tmp_path: Path) -> None:
+def test_colours_that_differ_inside_a_shared_assembly(tmp_path: Path) -> None:
     # Of two parts in a shared assembly, one is red in one place, the other in
     # the other place.
     write_with_opencascade(tmp_path / "occt.step", 2, [[0, 0], [1, 1]])
-    with pytest.warns(UserWarning, match="can't hold"):
-        read = import_step(tmp_path / "occt.step")
-    assert [p.color for p in walk(read)] == [(0, 0, 1, 1)] * 4
+    read = import_step(tmp_path / "occt.step")
+    red, blue = (1, 0, 0, 1), (0, 0, 1, 1)
+    assert [p.color for p in read.walk()] == [red, blue, blue, red]
+    # Colours belong to a place, so it is still one assembly.
+    assert to_step(read).count(b"=PRODUCT(") == 3
+    same(again(read, tmp_path), read)
 
 
 def test_a_structure_that_cannot_be_read_is_one_part(tmp_path: Path) -> None:
@@ -314,18 +315,18 @@ def test_an_assembly_with_geometry_of_its_own(tmp_path: Path) -> None:
                 tuple(round(x, 6) for x in p.location.origin),
                 p.color,
             )
-            for p in walk(tree)
+            for p in tree.walk()
         )
 
     read = import_step(tmp_path / "own.step")
     assert by_volume(read) == by_volume(tree)
-    one = read / "one"
-    assert [child.name for child in one.part.children] == ["sub", "a", "b"]
-    assert one.part.product == data
-    assert one.part.children[0].product is None
+    one = read["one"]
+    assert [child.name for child in one.children] == ["sub", "a", "b"]
+    assert one.product == data
+    assert one.children[0].product is None
     back = again(read, tmp_path)
     assert by_volume(back) == by_volume(tree)
-    assert (back / "one").part.product == data
+    assert back["one"].product == data
     assert to_step(read).count(b"'S-1'") == 1
 
 
@@ -371,11 +372,67 @@ def test_colours_of_faces_stay_with_the_part(tmp_path: Path) -> None:
     assert pin.color is None
     tree = node(name="top", children=[node(pin, name="a"), node(box(5), name="b")])
     read = again(tree, tmp_path)
-    kept = (read / "a").part.part.__cad_interface__(accept=["step"])["data"]
-    other = (read / "b").part.__cad_interface__(accept=["step"])["data"]
+    kept = read["a"].part.__cad_interface__(accept=["step"])["data"]
+    other = read["b"].part.__cad_interface__(accept=["step"])["data"]
     assert kept.count(b"=STYLED_ITEM(") == 1
     assert kept.count(b"=MECHANICAL_DESIGN") == 1
     assert b"STYLED_ITEM" not in other
+
+
+def test_step_data_without_a_file() -> None:
+    data = to_step(car())
+    assert to_step(from_step(data)) == to_step(from_step(data))
+    same(from_step(data), car())
+    with pytest.raises(ValueError, match="can't import the STEP data"):
+        from_step(b"solid")
+    with pytest.raises(TypeError, match="bytes"):
+        from_step("car.step")  # type: ignore[arg-type]
+
+
+def test_changing_an_imported_assembly(tmp_path: Path) -> None:
+    axle = node(
+        name="axle",
+        children=[node(box(), name="l"), node(box(), name="r", location=move(0, 9, 0))],
+    )
+    tree = node(
+        name="car", children=[node(axle, name="front"), node(axle, name="rear")]
+    )
+    read = again(tree, tmp_path)
+    changed = (
+        read.with_changes("front/l", color="red")
+        .with_changes("rear", location=move(50, 0, 0))
+        .without("rear/r")
+        .with_added("front", node(box(7), name="brake"))
+    )
+    result = again(changed, tmp_path)
+    same(result, changed)
+    assert [p.path for p in result.walk()] == [
+        ("front", "l"),
+        ("front", "r"),
+        ("front", "brake"),
+        ("rear", "l"),
+    ]
+    assert result["front/l"].color == (1, 0, 0, 1)
+    same(read, tree)  # which didn't change
+
+
+def test_a_part_number_belongs_to_one_assembly(tmp_path: Path) -> None:
+    axle = node(
+        name="axle",
+        product=Product(number="A-100"),
+        children=[node(box(), name="l"), node(box(), name="r", location=move(0, 9, 0))],
+    )
+    tree = node(
+        name="car", children=[node(axle, name="front"), node(axle, name="rear")]
+    )
+    # Colours belong to a place, so this is still the same axle.
+    painted = tree.with_changes("front/l", color="red")
+    same(again(painted, tmp_path), painted)
+    assert to_step(painted).count(b"'A-100'") == 1
+    shorter = tree.without("front/r")
+    with pytest.raises(ValueError, match="two different products.*'A-100'"):
+        to_step(shorter)
+    to_step(shorter.with_changes("front", product=Product(number="A-101")))
 
 
 def test_moving_an_imported_assembly(tmp_path: Path) -> None:
@@ -386,6 +443,6 @@ def test_moving_an_imported_assembly(tmp_path: Path) -> None:
     found = sorted(c for c, _, _ in solids(tmp_path / "moved.step"))
     expected = sorted(
         list(p.location.apply(sf.centroid(sf.import_shape(node(p.part)))))
-        for p in walk(moved)
+        for p in moved.walk()
     )
     assert found == [pytest.approx(c, abs=1e-4) for c in expected]

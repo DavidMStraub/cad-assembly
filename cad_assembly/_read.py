@@ -17,7 +17,7 @@ from typing import NamedTuple
 from ._color import Color
 from ._interface import Shape
 from ._location import Location
-from ._node import AsRead, Node
+from ._node import AsRead, Node, node
 from ._part21 import (
     arguments,
     keyword,
@@ -88,19 +88,29 @@ def import_step(path: str | PathLike[str]) -> Node:
     A node gets a colour if all solids of its part have the same. Colours of
     single faces stay in the part's data.
     """
-    data = Path(path).read_bytes()
+    return _import(Path(path).read_bytes(), str(path))
+
+
+def from_step(data: bytes) -> Node:
+    """Read the bytes of a STEP file into a tree. See :func:`import_step`."""
+    if not isinstance(data, bytes):
+        raise TypeError(f"STEP data must be bytes, not {type(data).__name__}")
+    return _import(data, "the STEP data")
+
+
+def _import(data: bytes, what: str) -> Node:
     try:
         entities = read_entities(data)
         find_product(entities)
     except ValueError as error:
-        raise ValueError(f"can't import {path}: {error}") from error
+        raise ValueError(f"can't import {what}: {error}") from error
     try:
         return _File(data, entities).tree()
     except (ValueError, LookupError) as error:
         warnings.warn(
-            f"{path} is imported as one part, because its structure can't be "
+            f"{what} is imported as one part, because its structure can't be "
             f"read: {error}",
-            stacklevel=2,
+            stacklevel=3,
         )
         return Node(part=_shape(data))
 
@@ -239,7 +249,7 @@ class _File:
             if d in self.bodies or (not self.inside[d] and self._has_geometry(d))
         ]
         closures = {leaf: self._part_entities(leaf) for leaf in leaves}
-        colors = self._colors(closures)
+        colors, special = self._colors(closures)
         if self.inside[self.root]:
             data = self._split(closures)
         else:
@@ -272,15 +282,28 @@ class _File:
                         child.product,
                     )
                     if same
-                    else Node(child, o.name, o.location, colors.get(number))
+                    else node(
+                        child,
+                        name=o.name,
+                        location=o.location,
+                        color=colors.get(number),
+                    )
                 )
             made[definition] = Node(
                 name=name, children=AsRead(children), product=product
             )
         top = made[self.root]
-        return Node(
+        top = Node(
             top.part, top.name, top.location, colors.get(0), top.children, top.product
         )
+        for route, color in special.items():
+            above = [self.root, *(self.occurrences[n].child for n in route)]
+            place = tuple(
+                self.inside[definition].index(number)
+                for definition, number in zip(above, route, strict=False)
+            )
+            top = top.with_changes(place, color=color)
+        return top
 
     # -- structure --
 
@@ -587,11 +610,15 @@ class _File:
 
     # -- colours --
 
-    def _colors(self, closures: Mapping[int, set[int]]) -> dict[int, Color]:
-        """The colour of each occurrence; 0 is the root.
+    def _colors(
+        self, closures: Mapping[int, set[int]]
+    ) -> tuple[dict[int, Color], dict[Route, Color]]:
+        """The colour of each occurrence, where 0 is the root; and exceptions.
 
-        An occurrence is in the tree once, but its colour may depend on what is
-        above it. Then the colour goes further up, as far as it has to.
+        An assembly that is used several times is read once, but the colours in
+        it may depend on what is above it. Then they go further up, as far as
+        they have to. If they can't, because only some parts of the assembly
+        differ, the parts are listed as exceptions.
         """
         solids = {
             leaf: {n for n in closure if self._solid(n)}
@@ -617,8 +644,10 @@ class _File:
                 visit(self.occurrences[number].child, (*path, number))
 
         visit(self.root, ())
+        final = {
+            route: color for some in wanted.values() for route, color in some.items()
+        }
         found: dict[int, Color] = {}
-        parents = {n: d for d, inside in self.inside.items() for n in inside}
         # From the parts up: assemblies come after what is inside them.
         for definition in self._order():
             above: dict[Route, set[Color | None]] = defaultdict(set)
@@ -632,24 +661,28 @@ class _File:
                     above[path[:-1]].add(color)
             for path, some in above.items():
                 if len(some) > 1:
-                    return self._simple_colors(base, parents)
+                    return self._simple_colors(base, final)
                 key = path[-1] if path else 0
                 wanted.setdefault(key, {})[path] = next(iter(some))
         top = wanted.get(0, {}).get(())
         if top is not None:
             found[0] = top
-        return found
+        return found, {}
 
     def _simple_colors(
-        self, base: Mapping[int, Color], parents: Iterable[int]
-    ) -> dict[int, Color]:
-        warnings.warn(
-            "some parts have colours that depend on where they are used in a way "
-            "that the tree can't hold; they get the colour of the part itself",
-            stacklevel=5,
-        )
-        colors = {n: base.get(self.occurrences[n].child) for n in parents}
-        return {n: color for n, color in colors.items() if color is not None}
+        self, base: Mapping[int, Color], final: Mapping[Route, Color | None]
+    ) -> tuple[dict[int, Color], dict[Route, Color]]:
+        """Each part has its own colour, except where it has another."""
+        colors = {
+            number: base[occurrence.child]
+            for number, occurrence in self.occurrences.items()
+            if occurrence.child in base
+        }
+        return colors, {
+            route: color
+            for route, color in final.items()
+            if color is not None and route and color != colors.get(route[-1])
+        }
 
     def _solid(self, number: int) -> bool:
         entity = self.entities[number]

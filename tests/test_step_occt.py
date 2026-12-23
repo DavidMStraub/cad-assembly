@@ -16,7 +16,6 @@ from cad_assembly import (
     export_step,
     node,
     to_step,
-    walk,
 )
 
 sf = pytest.importorskip("solidfunc")
@@ -128,14 +127,14 @@ def names(path: Path) -> list[tuple[str, ...]]:
 
 
 def check(tree: Node, path: Path) -> None:
-    """The file has every part of ``walk(tree)``, in its place and colour."""
+    """The file has every part of ``tree.walk()``, in its place and colour."""
     export_step(tree, path)
 
     def key(solid: Solid) -> list[float]:
         return [round(x, 3) + 0.0 for x in (*solid[0], solid[1])]
 
     expected: list[Solid] = []
-    for placed in walk(tree):
+    for placed in tree.walk():
         center = list(placed.location.apply(sf.centroid(placed.part)))
         color: Color | None = placed.color
         shown = None if color is None else list(color)
@@ -163,11 +162,11 @@ def car() -> Node:
         ],
     )
     return node(
-        sf.box(size_x=100, size_y=20, size_z=5),
         name="Käfer 'x' 車",
         color="#336699",
         location=Location.rotation((1, 2, 3), 40) * move(1, 2, 3),
         children=[
+            node(sf.box(size_x=100, size_y=20, size_z=5), name="body"),
             node(axle, name="front", location=move(100, 0, 0)),
             node(axle, name="rear", color="red"),
         ],
@@ -181,7 +180,7 @@ def test_places_and_colours(tmp_path: Path) -> None:
 def test_names(tmp_path: Path) -> None:
     export_step(car(), tmp_path / "car.step")
     assert names(tmp_path / "car.step") == [
-        ("Käfer 'x' 車",),
+        ("body",),
         ("front", "left"),
         ("front", "right"),
         ("rear", "left"),

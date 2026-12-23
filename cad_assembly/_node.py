@@ -2,45 +2,63 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+import dataclasses
+from collections import Counter
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypedDict, Unpack
 
 from ._color import Color, color
 from ._location import Location
 from ._product import Product
 from .types import AssemblyDict
 
+Path = str | tuple[str | int, ...]
+"""Where a node is: ``"front/left"``, or ``("front", "left")`` for names that
+contain a slash. In a tuple, a number is a position among the children."""
+
 
 class AsRead(tuple["Node", ...]):
     """Children from a producer, whose names may repeat, as the protocol allows."""
 
 
+class Changes(TypedDict, total=False):
+    """What :meth:`Node.with_changes` can change."""
+
+    part: Any
+    name: str | None
+    location: Location
+    color: str | Sequence[float] | None
+    children: Sequence[Node]
+    product: Product | None
+
+
 @dataclass(frozen=True, eq=False)
 class Node:
-    """A node of an assembly: an optional part, placed, with children.
+    """A node of an assembly: a placed part, or children. Made by :func:`node`.
 
-    ``part`` is any object with ``__cad_interface__``, from any library, kept
-    as it is; or another ``Node``, a subassembly. A node may have both a part
-    and children. Nodes are values: change one with :func:`dataclasses.replace`,
-    which returns a new node. Two nodes are equal only if they are the same
-    object, because parts have no general notion of equality.
-
-    Build nodes with :func:`node`.
+    Nodes are values. :meth:`with_changes`, :meth:`with_added` and
+    :meth:`without` give a new tree and leave this one as it is. Two nodes are
+    equal only if they are the same object, because parts have no general notion
+    of equality.
     """
 
     part: Any = None
+    """Any object with ``__cad_interface__``, from any library, as it is."""
     name: str | None = None
     location: Location = Location()
     color: Color | None = None
     """``None`` means the parent's colour."""
     children: tuple[Node, ...] = ()
     product: Product | None = None
-    """About the part, or about the assembly if there are children or the part
-    is a ``Node``."""
+    """About the part, or about the assembly."""
+    source: Node | None = None
+    """The node that this one places, such as the axle that "front" stands for."""
 
     def __post_init__(self) -> None:
-        if self.part is not None and not isinstance(self.part, Node):
+        if isinstance(self.part, Node):
+            raise TypeError("use node() to place another node")
+        if self.part is not None:
             if not callable(getattr(self.part, "__cad_interface__", None)):
                 raise TypeError(
                     f"a part must support __cad_interface__ or be a Node, "
@@ -66,31 +84,162 @@ class Node:
         for child in children:
             if not isinstance(child, Node):
                 raise TypeError(f"children must be Nodes, not {type(child).__name__}")
+        if children and self.part is not None:
+            raise ValueError(
+                f"node {self.name!r} has a part, so it can't have children; "
+                "make the part a child too"
+            )
         if not read:
             _check_names(children)
         object.__setattr__(self, "children", children)
 
-    def __truediv__(self, name: str) -> Node:
-        """The child called ``name``: ``assembly / "chassis" / "wheel"``.
+        source = self.source
+        if source is not None and not (
+            self.part is source.part
+            and children is source.children
+            and self.product == source.product
+        ):
+            # Changed here only, so it no longer places the same thing.
+            changed = dataclasses.replace(
+                source, part=self.part, children=children, product=self.product
+            )
+            object.__setattr__(self, "source", changed)
 
-        A subassembly given as a part can be named or skipped: after
-        ``node(axle, name="front")``, both ``front / "axle" / "left"``, as in the
-        paths of :func:`walk`, and ``front / "left"`` work.
+    # -- finding nodes --
+
+    def __getitem__(self, path: Path) -> Node:
+        """The node at a path: ``car["front/left"]``."""
+        found = self
+        for step in _steps(path):
+            found = found.children[found._position(step)]
+        return found
+
+    def __contains__(self, path: Path) -> bool:
+        try:
+            self[path]
+        except KeyError:
+            return False
+        return True
+
+    __iter__ = None  # children, or all parts? `children` and `walk` say which
+
+    def walk(self) -> Iterator[Placed]:
+        """Every part in the tree, in its final place and colour, depth first.
+
+        A part placed at several nodes appears once for each.
         """
-        inner = self.part if isinstance(self.part, Node) else None
-        inside = self.children if inner is None else (inner, *self.children)
-        found = [child for child in inside if child.name == name]
-        if not found and inner is not None:
-            try:
-                return inner / name
-            except KeyError:
-                inside += inner.children
-        if not found:
-            names = ", ".join(repr(c.name) for c in inside if c.name) or "none"
-            raise KeyError(f"no child called {name!r}; children: {names}")
+        yield from _walk(self, (), Location(), None)
+
+    def _position(self, step: str | int) -> int:
+        if isinstance(step, int):
+            if not 0 <= step < len(self.children):
+                raise KeyError(
+                    f"no child {step} in {self.name!r}, which has {len(self.children)}"
+                )
+            return step
+        found = [i for i, child in enumerate(self.children) if child.name == step]
         if len(found) > 1:
-            raise KeyError(f"several children are called {name!r}")
+            raise KeyError(
+                f"several children are called {step!r}; use a position: {found}"
+            )
+        if not found:
+            names = ", ".join(repr(c.name) for c in self.children if c.name) or "none"
+            raise KeyError(f"no child called {step!r}; children: {names}")
         return found[0]
+
+    # -- changing the tree --
+
+    def with_changes(self, path: Path, /, **changes: Unpack[Changes]) -> Node:
+        """A tree in which the node at ``path`` is different::
+
+            car = car.with_changes("front/left", color="red")
+
+        It takes the arguments of :func:`node`. Only this place changes: if the
+        same axle is also at the rear, that one stays as it was. The path ``""``
+        is the top node.
+        """
+        unknown = changes.keys() - Changes.__annotations__.keys()
+        if unknown:
+            raise TypeError(f"a node has no {', '.join(sorted(unknown))}")
+
+        def change(n: Node) -> Node:
+            part = changes.get("part")
+            if isinstance(part, Node):
+                return node(
+                    part,
+                    name=changes.get("name", n.name),
+                    location=changes.get("location", n.location),
+                    color=changes.get("color", n.color),
+                    children=changes.get("children", ()),
+                    product=changes.get("product"),
+                )
+            return dataclasses.replace(n, **changes)  # type: ignore[arg-type]
+
+        return self._edit(_steps(path), change)
+
+    def with_added(self, path: Path, /, *children: Node) -> Node:
+        """A tree with more children in the assembly at ``path``::
+
+            car = car.with_added("front", node(brake, name="brake"))
+
+        The path ``""`` is the top node.
+        """
+
+        def add(n: Node) -> Node:
+            names = {child.name for child in n.children}
+            for child in children:
+                if isinstance(child, Node) and child.name is not None:
+                    if child.name in names:
+                        raise ValueError(f"two siblings are called {child.name!r}")
+                    names.add(child.name)
+            return n._with_children([*n.children, *children])
+
+        return self._edit(_steps(path), add)
+
+    def without(self, path: Path, /) -> Node:
+        """A tree without the node at ``path``, and what is inside it."""
+        steps = _steps(path)
+        if not steps:
+            raise ValueError("a tree can't be without its top node")
+
+        def remove(n: Node) -> Node:
+            position = n._position(steps[-1])
+            return n._with_children(
+                [child for i, child in enumerate(n.children) if i != position]
+            )
+
+        return self._edit(steps[:-1], remove)
+
+    def _edit(
+        self, steps: tuple[str | int, ...], change: Callable[[Node], Node]
+    ) -> Node:
+        if not steps:
+            return change(self)
+        position = self._position(steps[0])
+        children = list(self.children)
+        old = children.pop(position)
+        new = old._edit(steps[1:], change)
+        if new.name not in (None, old.name) and any(
+            child.name == new.name for child in children
+        ):
+            raise ValueError(f"two siblings are called {new.name!r}")
+        children.insert(position, new)
+        return self._with_children(children)
+
+    def _with_children(self, children: Sequence[Node]) -> Node:
+        read = isinstance(self.children, AsRead)
+        return dataclasses.replace(
+            self, children=AsRead(children) if read else tuple(children)
+        )
+
+    # -- for others --
+
+    @property
+    def _product_name(self) -> str | None:
+        """What this is, as opposed to the name it has in this place."""
+        if self.product is not None and self.product.name is not None:
+            return self.product.name
+        return self.name if self.source is None else self.source.name
 
     def __cad_interface__(self, *, accept: Sequence[str] | None = None) -> AssemblyDict:
         """This tree as an ``AssemblyDict``; each part gives its shape once."""
@@ -130,58 +279,81 @@ def node(
     children: Sequence[Node] = (),
     product: Product | None = None,
 ) -> Node:
-    """Make an assembly node.
+    """Make a node: a placed part, or an assembly of ``children``.
+
+    ``part`` can also be another node, which is then placed here. Its own
+    location comes on top, and it keeps its colour and product data unless this
+    call gives others.
 
     ``color`` takes ``"#rrggbb"``, a colour name or floats in [0, 1].
     Siblings must have different names, so that a path such as
-    ``assembly / "chassis" / "wheel"`` names one node.
+    ``"chassis/wheel"`` names one node.
     """
+    location = Location() if location is None else location
+    if not isinstance(part, Node):
+        return Node(
+            part=part,
+            name=name,
+            location=location,
+            color=color,  # type: ignore[arg-type]  # read by __post_init__
+            children=tuple(children),
+            product=product,
+        )
+    if children:
+        raise ValueError("a node that places another node can't have children too")
+    if not isinstance(location, Location):
+        raise TypeError(f"a location must be a Location, not {type(location).__name__}")
     return Node(
-        part=part,
+        part=part.part,
         name=name,
-        location=Location() if location is None else location,
-        color=color,  # type: ignore[arg-type]  # read by __post_init__
-        children=tuple(children),
-        product=product,
+        location=location * part.location,
+        color=part.color if color is None else color,  # type: ignore[arg-type]
+        children=part.children,
+        product=part.product if product is None else product,
+        source=part,
     )
 
 
 class Placed(NamedTuple):
     """A part where it ends up: what a viewer or exporter needs."""
 
-    path: tuple[str | None, ...]
-    """The names from the root down to the part's node."""
+    path: tuple[str | int, ...]
+    """Where it is: ``tree[path]`` is its node. A child without a name of its
+    own is given by its position."""
     location: Location
-    """The world location."""
+    """The location in the whole tree."""
     color: Color | None
     """The colour, inherited from the nearest ancestor that has one."""
     part: Any
-
-
-def walk(tree: Node) -> Iterator[Placed]:
-    """Every part in the tree, at its world location, depth first.
-
-    Subassemblies given as parts are walked into. A part placed at several
-    nodes appears once for each.
-    """
-    yield from _walk(tree, (), Location(), None)
+    node: Node
 
 
 def _walk(
-    tree: Node,
-    path: tuple[str | None, ...],
+    n: Node,
+    path: tuple[str | int, ...],
     parent: Location,
     inherited: Color | None,
 ) -> Iterator[Placed]:
-    path = path + (tree.name,)
-    location = parent * tree.location
-    shown = inherited if tree.color is None else tree.color
-    if isinstance(tree.part, Node):
-        yield from _walk(tree.part, path, location, shown)
-    elif tree.part is not None:
-        yield Placed(path, location, shown, tree.part)
-    for child in tree.children:
-        yield from _walk(child, path, location, shown)
+    location = parent * n.location
+    shown = inherited if n.color is None else n.color
+    if n.part is not None:
+        yield Placed(path, location, shown, n.part, n)
+    names = Counter(child.name for child in n.children)
+    for i, child in enumerate(n.children):
+        alone = child.name is not None and names[child.name] == 1
+        step = child.name if alone and child.name is not None else i
+        yield from _walk(child, (*path, step), location, shown)
+
+
+def _steps(path: Path) -> tuple[str | int, ...]:
+    if isinstance(path, str):
+        return tuple(path.split("/")) if path else ()
+    if isinstance(path, tuple):
+        return path
+    raise TypeError(
+        f"a path must be a str such as 'front/left' or a tuple, "
+        f"not {type(path).__name__}"
+    )
 
 
 def _check_names(children: tuple[Node, ...]) -> None:

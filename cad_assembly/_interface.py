@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, cast
 
 from ._color import color
 from ._location import Location
-from ._node import AsRead, Node
+from ._node import AsRead, Node, node
 from ._product import Product
 from .types import AssemblyDict, NodeDict, ProductDict, ShapeDict
 
@@ -50,9 +51,9 @@ def to_cad_interface(
     """The tree as an ``AssemblyDict``.
 
     Each part is asked for its shape once, with ``accept`` passed through,
-    however many nodes place it. A part that answers with an assembly, and a
-    ``Node`` given as a part, become a child subtree. Product data is added as
-    an optional ``"product"`` key, which the protocol doesn't define.
+    however many nodes place it. What is inside a part that answers with an
+    assembly becomes the node's children. Product data is added as an optional
+    ``"product"`` key, which the protocol doesn't define.
     """
     _check_accept(accept)
     shapes: list[ShapeDict] = []
@@ -62,11 +63,8 @@ def to_cad_interface(
 
     def emit(n: Node) -> NodeDict:
         shape: int | None = None
-        children: list[NodeDict] = []
         part = n.part
-        if isinstance(part, Node):
-            children.append(emit(part))
-        elif part is not None:
+        if part is not None:
             if id(part) not in seen:
                 kept.append(part)
                 given = part.__cad_interface__(accept=accept)
@@ -77,23 +75,32 @@ def to_cad_interface(
                     shapes.append(cast(ShapeDict, given))
             found = seen[id(part)]
             if isinstance(found, Node):
-                children.append(emit(found))
+                n = placing(found, n)
             else:
                 shape = found
-        children.extend(emit(child) for child in n.children)
         given_node: NodeDict = {
             "name": n.name,
             "location": n.location.matrix(),
             "color": n.color,
             "shape": shape,
-            "children": children,
+            "children": [emit(child) for child in n.children],
         }
-        if n.product is not None:
-            given_node["product"] = _product_dict(n.product)
+        product = n.product
+        if n._product_name not in (None, n.name):
+            product = dataclasses.replace(product or Product(), name=n._product_name)
+        if product is not None:
+            given_node["product"] = _product_dict(product)
         return given_node
 
     root = emit(tree)
     return {"version": VERSION, "type": "assembly", "shapes": shapes, "root": root}
+
+
+def placing(inner: Node, n: Node) -> Node:
+    """A node like ``n``, whose part turned out to be the assembly ``inner``."""
+    return node(
+        inner, name=n.name, location=n.location, color=n.color, product=n.product
+    )
 
 
 def from_cad_interface(obj: Any, *, accept: Sequence[str] | None = None) -> Node:
@@ -101,7 +108,8 @@ def from_cad_interface(obj: Any, *, accept: Sequence[str] | None = None) -> Node
 
     Shapes are kept as :class:`Shape` parts, one per entry in ``shapes``, so
     geometry the producer shared stays shared. A single shape becomes a node
-    with that part. Siblings may have the same name here, as the protocol
+    with that part. If a node has both a shape and children, its shape becomes
+    one more child. Siblings may have the same name here, as the protocol
     allows; children given to :func:`node` or ``replace`` need different names.
     """
     _check_accept(accept)
@@ -124,6 +132,10 @@ def from_cad_interface(obj: Any, *, accept: Sequence[str] | None = None) -> Node
             if not 0 <= index < len(parts):
                 raise ValueError(f"shape index {index} is out of range")
             part = parts[index]
+        children = [read(child) for child in n.get("children", ())]
+        if part is not None and children:
+            children.insert(0, Node(part=part, name=n.get("name")))
+            part = None
         raw = n.get("color")
         return Node(
             part=part,
@@ -131,7 +143,7 @@ def from_cad_interface(obj: Any, *, accept: Sequence[str] | None = None) -> Node
             location=Location.from_matrix(n["location"]),
             color=None if raw is None else color(raw),
             product=_read_product(n.get("product")),
-            children=AsRead(read(child) for child in n.get("children", ())),
+            children=AsRead(children),
         )
 
     return read(assembly["root"])
