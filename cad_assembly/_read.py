@@ -59,6 +59,11 @@ _LISTS = {
     "PRESENTATION_LAYER_ASSIGNMENT": 2,
     "PRODUCT_RELATED_PRODUCT_CATEGORY": 2,
 }
+_DATA = {
+    "GENERAL_PROPERTY_ASSOCIATION",
+    "PROPERTY_DEFINITION",
+    "PROPERTY_DEFINITION_REPRESENTATION",
+}
 
 Route = tuple[int, ...]
 """Occurrences, from the top down."""
@@ -72,6 +77,9 @@ def import_step(path: str | PathLike[str]) -> Node:
 
     A part becomes one node, and an assembly a tree with its names, places,
     colours and product data. The file must have one top-level product.
+
+    An assembly that has geometry of its own beside its components, as in files
+    from Fusion, gets one more child with that geometry and the assembly's name.
 
     If the structure of a file isn't understood, the whole file becomes one part,
     with a warning: exporting still keeps what is in it, but the tree doesn't
@@ -214,6 +222,10 @@ class _File:
         self.relations: dict[int, int] = {}
         """The occurrence that each placing relationship belongs to."""
         self._read_occurrences()
+        self.bodies: dict[int, int] = {}
+        """Parts made up here for the geometry that an assembly has beside its
+        components, and the assembly of each."""
+        self._add_bodies()
         self.instance_styles: set[int] = set()
         """Entities that colour occurrences, not parts."""
 
@@ -221,10 +233,11 @@ class _File:
         properties = read_properties(self.entities)
         ids = [arguments(self.entities[number])[0] for number in self.kinds["PRODUCT"]]
         order = self._order()
-        leaves = [d for d in order if not self.inside[d] and self._has_geometry(d)]
-        for definition in order:
-            if self.inside[definition] and self._has_geometry(definition):
-                raise ValueError("an assembly has geometry of its own")
+        leaves = [
+            d
+            for d in order
+            if d in self.bodies or (not self.inside[d] and self._has_geometry(d))
+        ]
         closures = {leaf: self._part_entities(leaf) for leaf in leaves}
         colors = self._colors(closures)
         if self.inside[self.root]:
@@ -234,7 +247,10 @@ class _File:
 
         made: dict[int, Node] = {}
         for definition in order:
-            name, product = self._describe(definition, ids, properties[definition])
+            of = self.bodies.get(definition, definition)
+            name, product = self._describe(of, ids, properties[of])
+            if definition in self.bodies:
+                product = None  # it is the assembly's
             if definition in data:
                 made[definition] = Node(
                     part=_shape(data[definition]), name=name, product=product
@@ -313,6 +329,15 @@ class _File:
             self.occurrences[number] = _Occurrence(text, child, location)
             self.inside[parent].append(number)
             self.relations[relation] = number
+
+    def _add_bodies(self) -> None:
+        new = max(self.entities) + 1
+        for assembly in [d for d, inside in self.inside.items() if inside]:
+            if self._has_geometry(assembly):
+                self.bodies[new] = assembly
+                self.occurrences[new] = _Occurrence(None, new, Location())
+                self.inside[assembly].insert(0, new)
+                new += 1
 
     def _place(self, relation: int, parent: int, child: int) -> Location:
         entity = self.entities[relation]
@@ -440,6 +465,7 @@ class _File:
 
     def _part_entities(self, definition: int) -> set[int]:
         """What describes one product: its data and its geometry."""
+        definition = self.bodies.get(definition, definition)
         shape = self.shapes.get(definition, (definition, 0))[0]
         representations = self._representations(definition)
         start = {definition, shape, *representations}
@@ -465,13 +491,15 @@ class _File:
                 owners[number] = 0 if number in owners else leaf
         structure = set(self.occurrences) | set(self.relations) | self.instance_styles
         for definition in self._order():
-            if definition not in closures:
+            if definition not in closures and definition not in self.bodies.values():
                 for number in self._part_entities(definition):
                     if number in owners:
                         owners[number] = 0
                     else:
                         structure.add(number)
         lists = {n for kind in _LISTS for n in self.kinds[kind]}
+
+        data = {n for kind in _DATA for n in self.kinds[kind]}
 
         # For the rest: the parts it refers to, directly or not. -1 is not a part.
         concerns: dict[int, frozenset[int]] = {}
@@ -502,32 +530,60 @@ class _File:
         about: defaultdict[int, set[int]] = defaultdict(set)
         for number, found in concerns.items():
             if number not in owners and len(found) == 1:
-                about[next(iter(found))].add(number)
+                leaf = next(iter(found))
+                if leaf not in self.bodies or number not in data:
+                    about[leaf].add(number)
 
+        # Once for the whole file, which can have thousands of parts.
         protocols = set(self.kinds["APPLICATION_PROTOCOL_DEFINITION"])
+        header = (
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n"
+            "FILE_NAME('','',(''),(''),'cad-assembly','cad-assembly','');\n"
+            f"{schema(self.data)};\nENDSEC;\nDATA;\n"
+        )
+        order = {number: i for i, number in enumerate(self.entities)}
+        divided = []
+        for number in lists:
+            fields = arguments(self.entities[number])
+            place = _LISTS[keyword(self.entities[number])]
+            members = [(reference(m), m) for m in arguments(fields[place])]
+            others = [f for i, f in enumerate(fields) if i != place]
+            extras = self._closure(mentioned(",".join(others)))
+            divided.append((number, fields, place, members, extras))
+
         result = {}
         for leaf, closure in closures.items():
             chosen = closure | self._closure(about[leaf] | protocols)
             texts = {number: self.entities[number] for number in chosen}
-            for number in lists:
-                entity = self.entities[number]
-                place = _LISTS[keyword(entity)]
-                fields = arguments(entity)
-                kept = [m for m in arguments(fields[place]) if reference(m) in chosen]
+            if leaf in self.bodies:
+                texts |= self._without_data(self.bodies[leaf])
+            for number, fields, place, members, extras in divided:
+                kept = [text for member, text in members if member in chosen]
                 if kept:
-                    fields[place] = f"({','.join(kept)})"
-                    others = [f for i, f in enumerate(fields) if i != place]
-                    for extra in self._closure(mentioned(",".join(others))):
+                    for extra in extras:
                         texts.setdefault(extra, self.entities[extra])
-                    texts[number] = f"{keyword(entity)}({','.join(fields)})"
-            body = "".join(f"#{n}={texts[n]};\n" for n in self.entities if n in texts)
-            result[leaf] = (
-                "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n"
-                "FILE_NAME('','',(''),(''),'cad-assembly','cad-assembly','');\n"
-                f"{schema(self.data)};\nENDSEC;\nDATA;\n{body}"
-                "ENDSEC;\nEND-ISO-10303-21;\n"
-            ).encode("latin-1")
+                    changed = [*fields]
+                    changed[place] = f"({','.join(kept)})"
+                    kind = keyword(self.entities[number])
+                    texts[number] = f"{kind}({','.join(changed)})"
+            body = "".join(
+                f"#{n}={texts[n]};\n" for n in sorted(texts, key=order.__getitem__)
+            )
+            text = f"{header}{body}ENDSEC;\nEND-ISO-10303-21;\n"
+            result[leaf] = text.encode("latin-1")
         return result
+
+    def _without_data(self, assembly: int) -> dict[int, str]:
+        """The product of an assembly's own geometry, which only has its name."""
+        formation = reference(arguments(self.entities[assembly])[2])
+        fields = arguments(self.entities[formation])
+        product = reference(fields[2])
+        _, name, _, context = arguments(self.entities[product])
+        fields[:2] = ["''", "''"]
+        return {
+            formation: f"{keyword(self.entities[formation])}({','.join(fields)})",
+            product: f"PRODUCT({name},{name},'',{context})",
+        }
 
     # -- colours --
 

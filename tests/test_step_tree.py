@@ -21,6 +21,7 @@ from cad_assembly import (
     to_step,
     walk,
 )
+from cad_assembly._part21 import arguments, keyword, read_entities, reference
 
 sf = pytest.importorskip("solidfunc")
 
@@ -264,6 +265,68 @@ def test_a_structure_that_cannot_be_read_is_one_part(tmp_path: Path) -> None:
         read = import_step(tmp_path / "odd.step")
     assert read.children == ()
     assert read.part.__cad_interface__(accept=["step"])["data"] == text
+
+
+def test_an_assembly_with_geometry_of_its_own(tmp_path: Path) -> None:
+    # Fusion writes these. Here, c becomes geometry of the subassembly.
+    data = Product(number="S-1", revision="B", properties={"mass": 3})
+    parts = [
+        node(box(), name="a", color="red"),
+        node(box(4), name="b", location=move(9, 0, 0)),
+        node(box(7), name="c", color="blue"),
+    ]
+    sub = node(name="sub", product=data, children=parts)
+    places = [node(sub, name="one"), node(sub, name="two", location=move(0, 9, 0))]
+    tree = node(name="top", children=places)
+    entities = read_entities(to_step(tree))
+
+    def of_kind(kind: str) -> list[tuple[int, list[str]]]:
+        return [(n, arguments(e)) for n, e in entities.items() if keyword(e) == kind]
+
+    usage, fields = next(
+        x for x in of_kind("NEXT_ASSEMBLY_USAGE_OCCURRENCE") if x[1][1] == "'c'"
+    )
+    whole, part = reference(fields[3]), reference(fields[4])
+    representation = {}
+    for number, (shape, holder) in of_kind("SHAPE_DEFINITION_REPRESENTATION"):
+        definition = reference(arguments(entities[reference(shape)])[2])
+        representation[definition] = holder
+        if definition == part:
+            del entities[number]
+    for number, (_, shape) in of_kind("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION"):
+        if reference(arguments(entities[reference(shape)])[2]) == usage:
+            del entities[number], entities[reference(shape)]
+    del entities[usage]
+    entities[max(entities) + 1] = (
+        "SHAPE_REPRESENTATION_RELATIONSHIP('','',"
+        f"{representation[whole]},{representation[part]})"
+    )
+    header = to_step(tree).split(b"DATA;")[0].decode()
+    body = "".join(f"#{n}={e};\n" for n, e in entities.items())
+    (tmp_path / "own.step").write_text(
+        f"{header}DATA;\n{body}ENDSEC;\nEND-ISO-10303-21;\n"
+    )
+
+    def by_volume(tree: Node) -> list[Any]:
+        return sorted(
+            (
+                round(sf.volume(sf.import_shape(node(p.part))), 6),
+                tuple(round(x, 6) for x in p.location.origin),
+                p.color,
+            )
+            for p in walk(tree)
+        )
+
+    read = import_step(tmp_path / "own.step")
+    assert by_volume(read) == by_volume(tree)
+    one = read / "one"
+    assert [child.name for child in one.part.children] == ["sub", "a", "b"]
+    assert one.part.product == data
+    assert one.part.children[0].product is None
+    back = again(read, tmp_path)
+    assert by_volume(back) == by_volume(tree)
+    assert (back / "one").part.product == data
+    assert to_step(read).count(b"'S-1'") == 1
 
 
 def test_placements_with_swapped_axes(tmp_path: Path) -> None:
