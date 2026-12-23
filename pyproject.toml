@@ -1,0 +1,56 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cad-assembly"
+version = "0.1.0.dev0"
+description = "Build CAD assemblies in Python and export them to STEP, without a geometry kernel"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[dependency-groups]
+dev = [
+    "mypy",
+    "pytest",
+    "ruff",
+    # Other libraries' STEP files, to import.
+    "build123d; python_version >= '3.12'",
+    "cadquery; python_version >= '3.12'",
+    # Shows assemblies in the OCP CAD Viewer for VS Code.
+    "ocp-viewer-cadinterface; python_version >= '3.12'",
+    "ocp-vscode>=4.4,<4.5; python_version >= '3.12'",
+    # Real parts, and OCCT to read the STEP files back.
+    "solidfunc[occt]; python_version >= '3.12'",
+]
+
+[project.urls]
+Repository = "https://github.com/DavidMStraub/cad-assembly"
+Protocol = "https://github.com/DavidMStraub/cad-interface"
+
+[tool.hatch.build.targets.sdist]
+only-include = ["cad_assembly", "examples", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["cad_assembly", "tests"]
+
+[[tool.mypy.overrides]]
+# Not installed on Python 3.11.
+module = ["nanocct"]
+ignore_missing_imports = true
