@@ -16,7 +16,11 @@ together with [solidfunc](https://github.com/DavidMStraub/solidfunc), but works
 with [any library that exports STEP](#which-parts-can-be-used), whatever geometry
 kernel that uses.
 
-It is in early development and not on PyPI yet.
+It is in early development. Install it with
+
+```bash
+pip install cad-assembly
+```
 
 ## Example
 

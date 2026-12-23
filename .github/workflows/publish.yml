@@ -15,22 +15,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the tags, which give the version
 
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-
-      - name: Check that the tag is the version
-        env:
-          TAG: ${{ github.event.release.tag_name }}
-        run: |
-          python - <<'EOF'
-          import os, tomllib
-          with open("pyproject.toml", "rb") as file:
-              expected = "v" + tomllib.load(file)["project"]["version"]
-          if os.environ["TAG"] != expected:
-              raise SystemExit(f"the tag is {os.environ['TAG']}, but should be {expected}")
-          EOF
 
       - name: Build
         run: pip install build && python -m build
