@@ -164,6 +164,30 @@ printer = printer.with_changes("gantry/motor", product=Product(number="M-42"))
 export_step(printer, "printer2.step")
 ```
 
+## Getting geometry out
+
+This library doesn't compute geometry, so it can't give you the volume or the
+faces of a part. Pick the part from the assembly and open it in a CAD library. For
+build123d and CadQuery, write it to a file:
+
+```python
+from cad_assembly import export_step, import_step
+
+car = import_step("car.step")
+export_step(car["front/left"], "left.step")
+
+wheel = bd.import_step("left.step")  # build123d
+wheel = cq.importers.importStep("left.step")  # CadQuery
+```
+
+The part keeps its position in the assembly directly above it, here `front`.
+
+solidfunc takes the part without a file, and without its position:
+
+```python
+wheel = solidfunc.import_shape(car["front/left"].part)
+```
+
 ## Which parts can be used
 
 ### STEP files
