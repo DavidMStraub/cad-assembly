@@ -236,6 +236,9 @@ class Node:
         part of any library, or a node, which is then placed there. Names,
         locations, colours and product data stay. What only the part itself
         knows, such as the colours of single faces, is up to ``f``.
+
+        An assembly of another library that is used as a part is given to ``f``
+        whole. ``solidfunc.import_shape``, for one, fuses it into one shape.
         """
         # By id. The old tree keeps the old objects, so no id is reused.
         parts: dict[int, Any] = {}
