@@ -504,10 +504,9 @@ class _Writer:
             add(f"PROPERTY_DEFINITION_REPRESENTATION(#{attribute},#{holder})")
 
     def placement(self, location: Location) -> int:
-        r = location.rows
         point = self.add(f"CARTESIAN_POINT('',{reals(location.origin)})")
-        z = self.add(f"DIRECTION('',{reals((r[0][2], r[1][2], r[2][2]))})")
-        x = self.add(f"DIRECTION('',{reals((r[0][0], r[1][0], r[2][0]))})")
+        z = self.add(f"DIRECTION('',{reals(location.z_dir)})")
+        x = self.add(f"DIRECTION('',{reals(location.x_dir)})")
         return self.add(f"AXIS2_PLACEMENT_3D('',#{point},#{z},#{x})")
 
     # -- colours --

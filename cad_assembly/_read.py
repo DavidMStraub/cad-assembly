@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from ._color import Color
-from ._interface import Shape
+from ._interface import OpaqueShape
 from ._location import Location
 from ._node import AsRead, Node, node
 from ._part21 import (
@@ -117,8 +117,8 @@ def _import(data: bytes, what: str) -> Node:
         return Node(part=_shape(data))
 
 
-def _shape(data: bytes) -> Shape:
-    return Shape(ShapeDict(version=1, type="shape", format="step", data=data))
+def _shape(data: bytes) -> OpaqueShape:
+    return OpaqueShape(ShapeDict(version=1, type="shape", format="step", data=data))
 
 
 # ---- shared with the exporter ----

@@ -21,7 +21,7 @@ The tree is itself a producer: ``axle.__cad_interface__()`` gives the assembly.
 """
 
 from ._color import NAMED_COLORS, Color, color
-from ._interface import Shape, from_cad_interface, to_cad_interface
+from ._interface import OpaqueShape, from_cad_interface, to_cad_interface
 from ._location import Location
 from ._node import Node, Placed, node
 from ._product import Product
@@ -33,9 +33,9 @@ __all__ = [
     "Color",
     "Location",
     "Node",
+    "OpaqueShape",
     "Placed",
     "Product",
-    "Shape",
     "color",
     "export_step",
     "from_cad_interface",

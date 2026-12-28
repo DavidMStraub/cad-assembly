@@ -4,9 +4,16 @@ import dataclasses
 from typing import Any
 
 import pytest
-from conftest import Part
+from conftest import ForeignAssembly, Part
 
-from cad_assembly import Location, Node, Product, color, node
+from cad_assembly import (
+    Location,
+    Node,
+    Product,
+    color,
+    from_cad_interface,
+    node,
+)
 
 
 def test_colors() -> None:
@@ -212,3 +219,65 @@ def test_product_data_is_checked(
         Product(**fields)
     with pytest.raises(TypeError, match="Product"):
         node(product="M8")  # type: ignore[arg-type]
+
+
+def test_location_of_any_node() -> None:
+    move, turn = Location.translation, Location.rotation((0, 0, 1), 90)
+    axle = node(children=[node(Part("wheel"), name="left", location=move(1, 0, 0))])
+    tree = node(
+        location=move(0, 0, 5),
+        children=[node(axle, name="front", location=move(10, 0, 0) * turn)],
+    )
+    assert tree.location_of("") == tree.location
+    assert tree.location_of("front").origin == (10, 0, 5)
+    assert tree.location_of("front/left").origin == pytest.approx((10, 1, 5))
+    assert all(tree.location_of(p.path) == p.location for p in tree.walk())
+    with pytest.raises(KeyError):
+        tree.location_of("rear")
+
+
+def test_mapping_parts_keeps_what_is_shared() -> None:
+    wheel = Part("wheel")
+    axle = node(
+        name="axle",
+        product=Product(number="A-1"),
+        children=[
+            node(wheel, name="left", color="red"),
+            node(wheel, name="right", location=Location.translation(0, 1, 0)),
+        ],
+    )
+    old = node(name="car", children=[node(axle, name="front"), node(axle, name="rear")])
+    given: list[Part] = []
+
+    def f(part: Part) -> Part:
+        given.append(part)
+        return Part("new " + part.label)
+
+    new = old.map_parts(f)
+    assert given == [wheel]
+    assert len({id(p.part) for p in new.walk()}) == 1
+    assert str(new) == str(old)
+    front, rear = new["front"], new["rear"]
+    assert front.source is not None and front.source is rear.source
+    assert front.children is rear.children is front.source.children
+    assert [(p.path, p.location, p.color) for p in new.walk()] == [
+        (p.path, p.location, p.color) for p in old.walk()
+    ]
+    assert all(p.part is wheel for p in old.walk())
+
+
+def test_mapping_parts_to_nodes_and_with_repeated_names() -> None:
+    pin = node(Part("pin"), name="pin", location=Location.translation(1, 0, 0))
+    kit = node(name="kit", children=[pin])
+    read = from_cad_interface(ForeignAssembly())
+    new = read.map_parts(lambda part: kit)
+    assert [p.path for p in new.walk()] == [(0, "pin"), (1, "pin")]
+    assert [p.location.origin for p in new.walk()] == [(1, 0, 0), (6, 0, 0)]
+    assert new.children[0].children is new.children[1].children
+
+
+def test_mapping_parts_checks_what_it_gets() -> None:
+    with pytest.raises(TypeError, match="gave None"):
+        car().map_parts(lambda part: None)
+    with pytest.raises(TypeError, match="__cad_interface__"):
+        car().map_parts(lambda part: 1)

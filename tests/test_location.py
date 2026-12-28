@@ -98,3 +98,11 @@ def test_refuses_what_is_not_rigid(rows: object, message: str) -> None:
 def test_from_matrix_refuses_a_projective_row() -> None:
     with pytest.raises(ValueError, match="last row"):
         Location.from_matrix([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 1, 1]])
+
+
+def test_directions_give_the_frame_again() -> None:
+    loc = Location.frame((1, 2, 3), z_dir=(1, 1, 0), x_dir=(0, 0, 2))
+    assert loc.x_dir == pytest.approx((0, 0, 1))
+    assert loc.y_dir == pytest.approx((0.5**0.5, -(0.5**0.5), 0))
+    assert loc.z_dir == pytest.approx((0.5**0.5, 0.5**0.5, 0))
+    assert Location.frame(loc.origin, loc.z_dir, loc.x_dir).isclose(loc)

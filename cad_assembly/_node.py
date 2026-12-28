@@ -44,7 +44,11 @@ class Node:
     """
 
     part: Any = None
-    """Any object with ``__cad_interface__``, from any library, as it is."""
+    """Any object with ``__cad_interface__``, from any library, as it is.
+
+    It may be an assembly of another library. Here that is one part, and what
+    is inside it appears only in what is exported.
+    """
     name: str | None = None
     location: Location = Location()
     color: Color | None = None
@@ -130,6 +134,18 @@ class Node:
         """
         yield from _walk(self, (), Location(), None)
 
+    def location_of(self, path: Path) -> Location:
+        """The location of the node at a path in the whole tree.
+
+        ``car["front/left"].location`` is relative to "front" instead. As in
+        :meth:`walk`, the location of the top node is included.
+        """
+        found, location = self, self.location
+        for step in _steps(path):
+            found = found.children[found._position(step)]
+            location = location * found.location
+        return location
+
     def _position(self, step: str | int) -> int:
         if isinstance(step, int):
             if not 0 <= step < len(self.children):
@@ -209,6 +225,58 @@ class Node:
             )
 
         return self._edit(steps[:-1], remove)
+
+    def map_parts(self, f: Callable[[Any], Any], /) -> Node:
+        """A tree in which every part is replaced by what ``f`` gives for it::
+
+            live = import_step("car.step").map_parts(solidfunc.import_shape)
+
+        ``f`` is called once for each part object, however many nodes place it,
+        so parts and subassemblies that were shared still are. It can give a
+        part of any library, or a node, which is then placed there. Names,
+        locations, colours and product data stay. What only the part itself
+        knows, such as the colours of single faces, is up to ``f``.
+        """
+        # By id. The old tree keeps the old objects, so no id is reused.
+        parts: dict[int, Any] = {}
+        nodes: dict[int, Node] = {}
+        inside: dict[int, tuple[Node, ...]] = {}
+
+        def children(old: tuple[Node, ...]) -> tuple[Node, ...]:
+            if id(old) not in inside:
+                new = [mapped(child) for child in old]
+                inside[id(old)] = AsRead(new) if isinstance(old, AsRead) else tuple(new)
+            return inside[id(old)]
+
+        def mapped(n: Node) -> Node:
+            if id(n) not in nodes:
+                nodes[id(n)] = change(n)
+            return nodes[id(n)]
+
+        def change(n: Node) -> Node:
+            part = None
+            if n.part is not None:
+                if id(n.part) not in parts:
+                    parts[id(n.part)] = f(n.part)
+                part = parts[id(n.part)]
+                if part is None:
+                    raise TypeError(f"the function gave None for the part of {n!r}")
+            if isinstance(part, Node):
+                return node(
+                    part,
+                    name=n.name,
+                    location=n.location,
+                    color=n.color,
+                    product=n.product,
+                )
+            return dataclasses.replace(
+                n,
+                part=part,
+                children=children(n.children),
+                source=None if n.source is None else mapped(n.source),
+            )
+
+        return mapped(self)
 
     def _edit(
         self, steps: tuple[str | int, ...], change: Callable[[Node], Node]

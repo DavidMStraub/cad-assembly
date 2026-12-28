@@ -15,7 +15,7 @@ from .types import AssemblyDict, NodeDict, ProductDict, ShapeDict
 VERSION: Final = 1
 
 
-class Shape:
+class OpaqueShape:
     """A shape read from a producer, kept as the dict it gave.
 
     It has no geometry of its own: it hands the same dict back to whoever
@@ -42,7 +42,7 @@ class Shape:
         return self._data
 
     def __repr__(self) -> str:
-        return f"Shape(format={self.format!r})"
+        return f"OpaqueShape(format={self.format!r})"
 
 
 def to_cad_interface(
@@ -106,7 +106,7 @@ def placing(inner: Node, n: Node) -> Node:
 def from_cad_interface(obj: Any, *, accept: Sequence[str] | None = None) -> Node:
     """Read any producer, or the dict it gave, into a tree.
 
-    Shapes are kept as :class:`Shape` parts, one per entry in ``shapes``, so
+    Shapes are kept as :class:`OpaqueShape` parts, one per entry in ``shapes``, so
     geometry the producer shared stays shared. A single shape becomes a node
     with that part. If a node has both a shape and children, its shape becomes
     one more child. Siblings may have the same name here, as the protocol
@@ -121,9 +121,9 @@ def from_cad_interface(obj: Any, *, accept: Sequence[str] | None = None) -> Node
             raise TypeError(f"{type(obj).__name__} doesn't support __cad_interface__")
         data = method(accept=accept)
     if _check_version(data) == "shape":
-        return Node(part=Shape(cast(ShapeDict, data)))
+        return Node(part=OpaqueShape(cast(ShapeDict, data)))
     assembly = cast(AssemblyDict, data)
-    parts = [Shape(s) for s in assembly["shapes"]]
+    parts = [OpaqueShape(s) for s in assembly["shapes"]]
 
     def read(n: NodeDict) -> Node:
         index = n.get("shape")

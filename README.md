@@ -101,13 +101,16 @@ can't have the same number.
   part can be another node, which is then placed there with everything in it. A
   node has either a part or children. Siblings need different names.
 - `Location` is a rotation and a translation. Make one with `translation`,
-  `rotation` (in degrees) or `frame`, and combine them with `*`.
+  `rotation` (in degrees) or `frame`, and combine them with `*`. Its `origin`,
+  `x_dir`, `y_dir` and `z_dir` are the frame again.
 - Colours are `"#rrggbb"`, `"#rrggbbaa"`, basic CSS names, or sRGB floats from
   0 to 1.
 - `car["front/left"]` is the left wheel of the front axle. For names that contain
   a slash, use a tuple: `car["front", "left"]`.
 - `car["front"].children` are the two wheels, and `car["front"].source` is the
   axle.
+- `car.location_of("front/left")` is its position in the whole car, while
+  `car["front/left"].location` is relative to the front axle.
 - `car.walk()` goes through all parts, with their final positions and colours.
 
 `print(car)` shows the tree, and so do Jupyter notebooks:
@@ -188,6 +191,16 @@ solidfunc takes the part without a file, and without its position:
 wheel = solidfunc.import_shape(car["front/left"].part)
 ```
 
+To convert all parts at once, use `map_parts`. It calls a function once for each
+part and keeps the names, positions, colours and product data:
+
+```python
+car = import_step("car.step").map_parts(solidfunc.import_shape)
+```
+
+This works with any function that takes a part and returns a part. Colours of
+single faces are lost if the function doesn't keep them, as here.
+
 ## Which parts can be used
 
 ### STEP files
@@ -225,6 +238,16 @@ exchanging shapes between Python CAD libraries.
 
 Assemblies implement the protocol too, and `from_cad_interface(obj)` reads a
 shape or an assembly from any object that does.
+
+An assembly from another library can be used as a part. In the tree it counts as
+one part: `print`, paths, `walk` and `map_parts` don't look inside, so
+`map_parts(solidfunc.import_shape)` would fuse it into one shape. Exported files do
+contain its structure. To work with its parts, read it first, and say which
+format you need, because the shapes are kept in that format only:
+
+```python
+gearbox = from_cad_interface(other, accept=["step"])
+```
 
 ## Development
 

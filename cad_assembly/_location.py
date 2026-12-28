@@ -129,6 +129,24 @@ class Location:
         """Where the local origin ends up."""
         return (self.rows[0][3], self.rows[1][3], self.rows[2][3])
 
+    @property
+    def x_dir(self) -> Vector:
+        """Where the local x axis points."""
+        return self._column(0)
+
+    @property
+    def y_dir(self) -> Vector:
+        """Where the local y axis points."""
+        return self._column(1)
+
+    @property
+    def z_dir(self) -> Vector:
+        """Where the local z axis points."""
+        return self._column(2)
+
+    def _column(self, j: int) -> Vector:
+        return (self.rows[0][j], self.rows[1][j], self.rows[2][j])
+
     def __mul__(self, other: Location) -> Location:
         if not isinstance(other, Location):
             return NotImplemented

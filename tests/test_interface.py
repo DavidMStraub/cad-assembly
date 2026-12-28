@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from conftest import ForeignAssembly, Part
 
-from cad_assembly import Location, Node, Product, Shape, from_cad_interface, node
+from cad_assembly import Location, Node, OpaqueShape, Product, from_cad_interface, node
 
 
 def car() -> tuple[Node, Part, Part]:
@@ -80,7 +80,7 @@ def test_round_trip_through_a_foreign_producer() -> None:
     assert [c.name for c in read.children] == ["bolt", "bolt"]
     # Shared geometry stays shared.
     a, b = (c.part for c in read.children)
-    assert isinstance(a, Shape) and a is b
+    assert isinstance(a, OpaqueShape) and a is b
 
 
 def test_nodes_that_were_read_can_be_changed() -> None:
@@ -114,7 +114,7 @@ def test_foreign_assemblies_become_subtrees() -> None:
 def test_shapes_pass_through_unchanged() -> None:
     data = Part("pin").__cad_interface__(accept=["step"])
     read = from_cad_interface(data)
-    assert isinstance(read.part, Shape)
+    assert isinstance(read.part, OpaqueShape)
     assert read.part.__cad_interface__(accept=["brep_text", "step"]) is data
     with pytest.raises(ValueError, match="only available as 'step'"):
         read.part.__cad_interface__(accept=["brep_text"])
